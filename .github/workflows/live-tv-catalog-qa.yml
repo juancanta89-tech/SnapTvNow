@@ -50,13 +50,13 @@ jobs:
                   channel_id = str(row.get("stream_id",""))
                   if not channel_id.isascii() or not channel_id.isdecimal() or len(channel_id)>12:
                       continue
-                  match = re.search(r"\b(FOOD\s*NETWORK|HGTV|K[A-Z]{2,3})\b",name)
+                  match = re.search(r"\b(FOOD\s*NETWORK|HGTV|ABC|NBC|CBS|WABC|WNBC|WCBS|KABC|KNBC|KCBS|KAKE|KSNW|KWCH)\b",name)
                   if not match:
                       continue
                   label = re.sub(r"\s","",match.group())
-                  if label not in ("FOODNETWORK","HGTV","KAKE","KSNW","KWCH"):
+                  if label not in ("FOODNETWORK","HGTV","KAKE","KSNW","KWCH","ABC","NBC","CBS","WABC","WNBC","WCBS","KABC","KNBC","KCBS"):
                       continue
-                  markers = ("USA","US","UNITED STATES","AMERICAN","ENGLISH","EAST","WEST","WICHITA","KANSAS","HD","FHD","SD","CA","CANADA","UK","LATINO","LATIN","ESPAÑOL","MEXICO","MX")
+                  markers = ("USA","US","UNITED STATES","AMERICAN","ENGLISH","EAST","WEST","WICHITA","KANSAS","HD","FHD","SD","CA","CANADA","UK","LATINO","LATIN","ESPAÑOL","MEXICO","MX","NEW YORK","NEW JERSEY","CHICAGO","LOS ANGELES","DETROIT","MIAMI","NEWS","SPORTS","NOW","WEATHER","BOSTON","LOCAL","WABC","WNBC","WCBS")
                   tags = [m for m in markers if re.search(r"(?<![\w])"+re.escape(m)+r"(?![\w])",name+" "+category)]
                   profile = row.get("smn_profile") if isinstance(row.get("smn_profile"), dict) else {}
                   provider = str(profile.get("server", "")).lower()
