@@ -1,0 +1,164 @@
+name: Verify owner DNS pilot T3E5
+on:
+  push:
+    branches: ['diagnostics/owner-direct-t3e5-20261204']
+    paths: ['.github/workflows/owner-direct-episode-check.yml']
+permissions: {}
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    steps:
+      - name: Verify first-party handoff without following the destination
+        shell: python
+        env:
+          DIEGUITO2026_PASSWORD: ${{ secrets.DIEGUITO2026_PASSWORD }}
+        run: |
+          """First-party-only T3E5 check. The HTTP client cannot follow redirects."""
+          import http.client
+          import json
+          import os
+          import re
+          import sys
+          from urllib.parse import quote, unquote, urlencode, urlsplit
+          
+          HOST = 'api.snaptvnow.com'
+          ORIGIN = 'https://' + HOST
+          ACCOUNT = 'dieguito2026'
+          TARGET = '52675'
+          BRAND = 'comedy-muertos-sl'
+          ALLOWED_REDIRECTS = (302, 307)
+          SOURCE = 'superxlatino.com:8880'
+          SAFE_FAILURES = {'catalog_http', 'catalog_size', 'catalog_shape', 'series_identity',
+                           'episode_identity', 'catalog_address', 'missing_qa', 'redirect_check'}
+          
+          
+          class CheckError(Exception):
+              pass
+          
+          
+          def source_shape(value):
+              # We distinguish an account path from authority credentials, path smuggling,
+              # ports/hosts outside the configured origin and unbounded extra fields.
+              if not isinstance(value, str) or len(value) > 2048 or re.search(r'[\s\x00-\x1f\x7f\\?#]', value):
+                  return False
+              parts = urlsplit(value)
+              if parts.scheme != 'http' or parts.netloc != SOURCE:
+                  return False
+              path = parts.path.split('/')
+              if len(path) != 5 or path[:2] != ['', 'series'] or not re.fullmatch(r'[1-9][0-9]{0,17}\.mp4', path[4], re.ASCII):
+                  return False
+              for token in path[2:4]:
+                  if not token or not re.fullmatch(r"[A-Za-z0-9._~!$&'()*+,;=:@%\-]+", token):
+                      return False
+                  raw = unquote(token, errors='strict')
+                  if raw in ('.', '..') or re.search(r'[\s\x00-\x1f\x7f/\\?#%]', raw):
+                      return False
+              return True
+          
+          
+          def same_media_path(value, expected):
+              if not isinstance(value, str) or not value.startswith(ORIGIN + '/') or len(value) > 2400:
+                  return False
+              u = urlsplit(value)
+              if u.netloc != HOST or u.scheme != 'https' or u.query or u.fragment:
+                  return False
+              segments = u.path.split('/')
+              return len(segments) == len(expected) and all(unquote(s, errors='strict') == e for s,e in zip(segments,expected))
+          
+          
+          def connection():
+              return http.client.HTTPSConnection(HOST, port=443, timeout=15)
+          
+          
+          def api(params, limit, report):
+              body = urlencode(params).encode('ascii')
+              c = connection()
+              try:
+                  c.request('POST', '/player_api.php', body=body,
+                            headers={'Content-Type':'application/x-www-form-urlencoded', 'Accept-Encoding':'identity'})
+                  response = c.getresponse()
+                  report['http'] = response.status
+                  if response.status != 200:
+                      raise CheckError('catalog_http')
+                  data = response.read(limit + 1)
+                  if len(data) > limit:
+                      raise CheckError('catalog_size')
+                  return json.loads(data)
+              finally:
+                  c.close()
+          
+          
+          def get_redirect(method, path, report):
+              c = connection()
+              try:
+                  headers = {'Accept-Encoding':'identity'}
+                  if method == 'GET':
+                      headers['Range'] = 'bytes=0-15'
+                  c.request(method, path, headers=headers)
+                  response = c.getresponse()
+                  locations = response.headers.get_all('Location', [])
+                  report.update(http=response.status,
+                                exact_destination_shape=len(locations) == 1 and source_shape(locations[0]),
+                                cache_private='no-store' in {x.strip().lower() for x in (response.getheader('Cache-Control') or '').split(',')},
+                                referrer_private=(response.getheader('Referrer-Policy') or '').strip().lower() == 'no-referrer')
+                  if method == 'GET' and response.status in ALLOWED_REDIRECTS:
+                      report['no_media_from_snap'] = response.read(1) == b''
+                  return (response.status in ALLOWED_REDIRECTS and all(report.get(k) for k in
+                          ('exact_destination_shape', 'cache_private', 'referrer_private'))
+                          and report.get('no_media_from_snap', True))
+              finally:
+                  c.close()
+          
+          
+          def run(report):
+              pw = os.environ.get('DIEGUITO2026_PASSWORD')
+              if not pw:
+                  raise CheckError('missing_qa')
+              auth = {'username':ACCOUNT, 'password':pw}
+              report['catalog'] = {}
+              cat = api({'action':'get_series', **auth}, 5_000_000, report['catalog'])
+              if not isinstance(cat, list):
+                  raise CheckError('catalog_shape')
+              rows = [r for r in cat if isinstance(r,dict) and isinstance(r.get('smn_profile'),dict)
+                      and r['smn_profile'].get('id') == BRAND]
+              if len(rows) != 1 or not re.fullmatch(r'[0-9]{1,16}',str(rows[0].get('series_id',''))):
+                  raise CheckError('series_identity')
+              report['detail'] = {}
+              details = api({'action':'get_series_info','series_id':str(rows[0]['series_id']), **auth},
+                            1_000_000, report['detail'])
+              season = details.get('episodes',{}).get('3',[])
+              eps = [e for e in season if isinstance(e,dict) and str(e.get('season','3')) == '3' and str(e.get('episode_num','')) == '5']
+              if len(eps) != 1 or str(eps[0].get('id')) != TARGET:
+                  raise CheckError('episode_identity')
+              ep = eps[0]
+              ext = ep.get('container_extension')
+              if ext not in ('mp4','m3u8'):
+                  raise CheckError('catalog_shape')
+              report['detail']['announced_format'] = ext
+              report['detail']['known_episode_id'] = True
+              if not same_media_path(ep.get('direct_source'), ['', 'series', ACCOUNT, pw, TARGET+'.'+ext]):
+                  raise CheckError('catalog_address')
+              report['detail']['dns_url_only'] = True
+              passed = True
+              for label,method,extension in [('current_get','GET',ext),('current_head','HEAD',ext),
+                      ('alias_get','GET','m3u8' if ext == 'mp4' else 'mp4')]:
+                  entry = report[label] = {}
+                  path = '/series/' + quote(ACCOUNT, safe='') + '/' + quote(pw, safe='') + '/' + TARGET + '.' + extension
+                  ok = get_redirect(method, path, entry)
+                  passed = passed and ok
+              report['provider_requests'] = 0
+              if ext != 'mp4' or not passed:
+                  raise CheckError('redirect_check')
+          
+          
+          if __name__ == '__main__':
+              report = {}
+              try:
+                  run(report)
+                  report['result'] = 'dns_direct_handoff_verified_without_opening_provider'
+              except Exception as problem:
+                  code = str(problem) if type(problem) is CheckError else ''
+                  report['result'] = code if code in SAFE_FAILURES else 'check_incomplete'
+              print(json.dumps(report, separators=(',',':')))
+              sys.exit(0 if report['result'].startswith('dns_direct_handoff_verified') else 1)
