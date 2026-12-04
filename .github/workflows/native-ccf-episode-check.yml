@@ -1,0 +1,223 @@
+name: Check licensed native CCF episode
+on:
+  push:
+    branches:
+      - 'diagnostics/owner-direct-t3e5-20261204'
+    paths:
+      - '.github/workflows/native-ccf-episode-check.yml'
+permissions: {}
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 4
+    steps:
+      - name: Read scoped CCF catalog and verify the exact episode through SNAP
+        env:
+          DIEGUITO2026_PASSWORD: ${{ secrets.DIEGUITO2026_PASSWORD }}
+        shell: python
+        run: |
+          import http.client
+          import json
+          import os
+          import re
+          import shutil
+          import subprocess
+          import tempfile
+          import unicodedata
+          import uuid
+          from urllib.parse import urlsplit, parse_qs
+
+          HOST = 'api.snaptvnow.com'
+          SERVER = 'ccf'
+          MAX_CATALOG = 18 * 1024 * 1024
+          PREFIX = 4 * 1024 * 1024
+          FORMATS = {'mp4', 'm4v', 'mkv', 'ts'}
+          NAMES = {'muertossl', 'deathinc'}
+          SAFE_ERRORS = set('account_inactive adult_content_disabled content_disabled series_not_found invalid_credentials session_required playback_superseded playback_expired provider_unavailable upstream_unavailable connection_limit invalid_stream no_account_available'.split())
+
+
+          class Stop(Exception):
+              pass
+
+
+          def numeric(value):
+              return str(value) if re.fullmatch(r'[1-9]\d{0,13}', str(value)) else None
+
+
+          def name_year(value):
+              value = unicodedata.normalize('NFKD', str(value or '').lower())
+              value = ''.join(c for c in value if not unicodedata.combining(c))
+              if len(value) > 200:
+                  return False, None
+              years = re.findall(r'\b(?:19|20)\d{2}\b', value)
+              if any(y != '2024' for y in years):
+                  return False, None
+              words = re.findall(r'[a-z]+|\d+k?|\d+p', value)
+              ignored = {'2024', 'es', 'esp', 'espanol', 'castellano', 'cast', 'en', 'eng', 'multi', 'spa', 'spanish', 'lat', 'latino', 'sub', 'subtitulado', 'dual', 'hd', 'fhd', 'uhd', '4k', '1080', '720', '480', 'p', 'serie', 'series', 'tv'}
+              title = ''.join(w for w in words if w not in ignored)
+              return title in NAMES, 2024 if years else None
+
+
+          def date_year(row):
+              for key in ['year', 'releaseDate', 'release_date', 'releasedate', 'first_air_date']:
+                  year = re.search(r'\b((?:19|20)\d{2})\b', str(row.get(key) or ''))
+                  if year:
+                      return int(year[1])
+              return None
+
+
+          def request(method, path, *, payload=None, limit, headers=None, truncate=False):
+              conn = http.client.HTTPSConnection(HOST, 443, timeout=18)
+              req_headers = {'Accept-Encoding': 'identity', 'User-Agent': 'SNAPTVNOW-DNS-QA/1.0', **(headers or {})}
+              body = None
+              if payload is not None:
+                  body = json.dumps(payload).encode()
+                  req_headers['Content-Type'] = 'application/json'
+              try:
+                  conn.request(method, path, body=body, headers=req_headers)
+                  response = conn.getresponse()
+                  # Redirects are never followed. Paths, URLs, user information and tokens stay private.
+                  if 300 <= response.status < 400:
+                      return response.status, {}, b''
+                  data = response.read(limit if truncate else limit + 1)
+                  if len(data) > limit:
+                      raise Stop('response_limit')
+                  return response.status, dict((k.lower(),v) for k,v in response.getheaders()), data
+              finally:
+                  conn.close()
+
+
+          def operation(stage, fields, report, limit=262144):
+              status, _, data = request('POST','/',payload=fields,limit=limit)
+              report[stage] = {'http':status}
+              try:
+                  doc = json.loads(data)
+              except (UnicodeError, ValueError):
+                  raise Stop(stage + '_invalid_json') from None
+              if status != 200:
+                  code = doc.get('error') if isinstance(doc,dict) else None
+                  report[stage]['reason'] = code if isinstance(code,str) and code in SAFE_ERRORS else 'unavailable'
+                  raise Stop(stage + '_failed')
+              return doc
+
+
+          def local_media_path(raw):
+              url = urlsplit(raw if isinstance(raw,str) else '')
+              if (url.scheme, url.netloc, url.path) != ('https',HOST,'/stream') or url.fragment:
+                  raise Stop('prepared_outside_native_media')
+              if len(raw) > 16000 or not re.fullmatch(r't=[A-Za-z0-9._~%+=/-]+',url.query):
+                  raise Stop('unsupported_native_ticket')
+              if len(parse_qs(url.query).get('t', [])) != 1:
+                  raise Stop('invalid_native_ticket')
+              return url.path + '?' + url.query
+
+
+          def frames(path, fmt, kind):
+              if not shutil.which('ffmpeg'):
+                  return 'decoder_unavailable'
+              flag = 'v' if kind == 'video' else 'a'
+              command=['ffmpeg','-nostdin','-v','error','-protocol_whitelist','file','-f',fmt,'-i',path,'-map','0:'+flag+':0','-frames:'+flag,'1','-f','framehash','-']
+              try:
+                  result=subprocess.run(command,capture_output=True,timeout=14)
+                  return 'decoded' if result.returncode==0 and re.search(rb'^\s*0,\s*\d+,',result.stdout,re.M) else 'not_decoded_in_prefix'
+              except subprocess.TimeoutExpired:
+                  return 'decode_timeout'
+
+
+          def sample(path, report):
+              status, headers, data = request('GET',path,headers={'Range':f'bytes=0-{PREFIX-1}'},limit=PREFIX,truncate=True)
+              report['media_start']={'http':status,'bytes':len(data)}
+              if status not in (200,206) or not data:
+                  raise Stop('no_media_bytes')
+              if b'ftyp' in data[4:12]:
+                  fmt='mov'
+              elif data.startswith(bytes.fromhex('1a45dfa3')):
+                  fmt='matroska'
+              elif len(data)>376 and data[0]==data[188]==data[376]==71:
+                  fmt='mpegts'
+              else:
+                  raise Stop('unrecognized_container')
+              report['media_start']['container']=fmt
+              with tempfile.NamedTemporaryFile() as fixture:
+                  fixture.write(data); fixture.flush()
+                  report['media_start']['video']=frames(fixture.name,fmt,'video')
+                  report['media_start']['audio']=frames(fixture.name,fmt,'audio')
+              match = re.fullmatch(r'bytes 0-(\d+)/(\d+)',headers.get('content-range',''),re.I) if status==206 else None
+              total = int(match[2]) if match else int(headers.get('content-length','0')) if headers.get('content-length','').isdigit() else 0
+              if not (65536<total<40*1024**3):
+                  raise Stop('size_unverified')
+              offset=total//2
+              end=min(offset+32767,total-1)
+              code,h,d=request('GET',path,headers={'Range':f'bytes={offset}-{end}'},limit=end-offset+1,truncate=True)
+              report['media_middle']={'http':code,'bytes':len(d),'range_matches':code==206 and h.get('content-range','').lower()==f'bytes {offset}-{end}/{total}' and len(d)==end-offset+1}
+
+
+          def run(report):
+              password=os.environ.get('DIEGUITO2026_PASSWORD')
+              if not password:
+                  raise Stop('qa_not_configured')
+              session=operation('session',{'op':'auth','username':'dieguito2026','password':password},report).get('access_token')
+              if not isinstance(session,str) or not session:
+                  raise Stop('no_session')
+              fields={'access_token':session}; allocation={}
+              try:
+                  rows=operation('source_catalog',{**fields,'op':'series','server':SERVER},report,MAX_CATALOG)
+                  if not isinstance(rows,list):
+                      raise Stop('invalid_catalog')
+                  if not rows:
+                      raise Stop('source_catalog_empty')
+                  if not any(isinstance(row, dict) and row.get('_server') == SERVER for row in rows):
+                      raise Stop('source_catalog_unconfirmed')
+                  candidates={}
+                  for row in rows:
+                      if not isinstance(row,dict) or row.get('_server')!=SERVER:
+                          continue
+                      near, by_title=name_year(row.get('name'))
+                      if not near: continue
+                      sid=numeric(row.get('series_id')); year=date_year(row)
+                      if sid and year in (None,2024):
+                          candidates[sid]=by_title or year
+                  report['source_catalog']['matched_titles']='0' if not candidates else '1' if len(candidates)==1 else 'multiple'
+                  if not candidates:
+                      raise Stop('no_native_title')
+                  if len(candidates)>4:
+                      raise Stop('ambiguous_titles')
+                  episodes=set()
+                  for index,(sid,year) in enumerate(candidates.items()):
+                      detail=operation('source_detail_'+str(index+1),{**fields,'op':'series_info','server':SERVER,'series_id':sid},report,2*1024*1024)
+                      info=detail.get('info',{}); matches, embedded=name_year(info.get('name'))
+                      if not matches or date_year(info) not in (None,2024) or not isinstance(detail.get('episodes'),dict):
+                          continue
+                      # A matching title/season/episode with no conflicting year is safe only if unique.
+                      for ep in detail['episodes'].get('3',[]):
+                          if not isinstance(ep,dict) or str(ep.get('season',3))!='3' or str(ep.get('episode_num',''))!='5':
+                              continue
+                          eid=numeric(ep.get('id')); ext=str(ep.get('container_extension') or '').lower()
+                          if eid and ext in FORMATS:
+                              episodes.add((sid,eid,ext))
+                  report['exact_candidates']='0' if not episodes else '1' if len(episodes)==1 else 'multiple'
+                  if len(episodes)!=1:
+                      raise Stop('no_unique_native_episode')
+                  sid,eid,ext=episodes.pop()
+                  report['exact_native_episode']=True
+                  allocation=operation('prepare',{**fields,'op':'stream_token','type':'series','server':SERVER,'series_id':sid,'id':eid,'ext':ext,'request_id':str(uuid.uuid4()),'revision':1},report)
+                  sample(local_media_path(allocation.get('url')),report)
+                  if report['media_start'].get('video')=='decoded' and report['media_start'].get('audio')=='decoded' and report['media_middle'].get('range_matches'):
+                      report['outcome']='native_media_verified'
+                  else:
+                      report['outcome']='native_sample_incomplete'
+              finally:
+                  if allocation.get('lease_id') and allocation.get('request_id'):
+                      try: operation('release',{**fields,'op':'playback_release','lease_id':allocation['lease_id'],'request_id':allocation['request_id']},report)
+                      except Exception: report.setdefault('release',{}).setdefault('reason','cleanup_unverified')
+                  try: operation('logout',{**fields,'op':'logout'},report)
+                  except Exception: report.setdefault('logout',{}).setdefault('reason','cleanup_unverified')
+
+
+          if __name__=='__main__':
+              report={}
+              try: run(report)
+              except Stop as exc: report['outcome']=str(exc)
+              except (TimeoutError,OSError,http.client.HTTPException): report['outcome']='request_unavailable'
+              except Exception: report['outcome']='unexpected_response'
+              print(json.dumps(report,separators=(',',':')))
