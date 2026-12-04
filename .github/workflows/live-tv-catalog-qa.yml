@@ -1,0 +1,71 @@
+name: Check English live TV catalog
+on:
+  push:
+    branches: [diagnostics/live-tv-continuity-20261204]
+    paths: [.github/workflows/live-tv-catalog-qa.yml]
+permissions: {}
+jobs:
+  catalog:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    steps:
+      - name: Read catalog using the designated service QA account
+        env:
+          SNAP_QA_PASSWORD: ${{ secrets.DIEGUITO2026_PASSWORD }}
+        shell: python
+        run: |
+          import http.client
+          import json
+          import os
+          import re
+          from urllib.parse import urlencode
+          
+          def catalog(action):
+              data = urlencode({"username": "dieguito2026", "password": os.environ["SNAP_QA_PASSWORD"], "action": action})
+              conn = http.client.HTTPSConnection("api.snaptvnow.com", timeout=30)
+              try:
+                  conn.request("POST", "/player_api.php", body=data, headers={"Content-Type":"application/x-www-form-urlencoded","User-Agent":"SNAPTVNOW-QA-Catalog/1","Accept-Encoding":"identity"})
+                  res = conn.getresponse()
+                  if res.status != 200:
+                      raise RuntimeError(str(res.status))
+                  raw = res.read(24_000_001)
+                  if len(raw) > 24_000_000:
+                      raise ValueError("response_limit")
+                  rows = json.loads(raw)
+                  if not isinstance(rows, list):
+                      raise ValueError("invalid_list")
+                  return rows
+              finally:
+                  conn.close()
+          
+          def project():
+              categories = {str(x.get("category_id")): str(x.get("category_name","")) for x in catalog("get_live_categories") if isinstance(x,dict)}
+              rows = catalog("get_live_streams")
+              projected = {}
+              for row in rows:
+                  if not isinstance(row,dict):
+                      continue
+                  name = str(row.get("name","")).upper()
+                  category = categories.get(str(row.get("category_id")),"").upper()
+                  channel_id = str(row.get("stream_id",""))
+                  if not channel_id.isascii() or not channel_id.isdecimal() or len(channel_id)>12:
+                      continue
+                  match = re.search(r"\b(FOOD\s*NETWORK|HGTV|K[A-Z]{2,3})\b",name)
+                  if not match:
+                      continue
+                  label = re.sub(r"\s","",match.group())
+                  if label not in ("FOODNETWORK","HGTV","KAKE","KSNW","KWCH"):
+                      continue
+                  markers = ("USA","US","UNITED STATES","AMERICAN","ENGLISH","EAST","WEST","WICHITA","KANSAS","HD","FHD","SD","CA","CANADA","UK","LATINO","LATIN","ESPAÑOL","MEXICO","MX")
+                  tags = [m for m in markers if re.search(r"(?<![\w])"+re.escape(m)+r"(?![\w])",name+" "+category)]
+                  projected.setdefault(label,[]).append({"id":int(channel_id),"tags":tags})
+              for label,items in projected.items():
+                  print(json.dumps({"network":label,"count":len(items),"first":items[:18]}))
+              print(json.dumps({"complete":True,"categories":len(categories),"channels":len(rows)}))
+          
+          try:
+              project()
+          except Exception as exc:
+              print(json.dumps({"complete":False,"reason":type(exc).__name__,"http":str(exc) if isinstance(exc,RuntimeError) and str(exc).isdigit() else None}))
+              raise SystemExit(1)
+          
