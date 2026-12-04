@@ -158,12 +158,12 @@ jobs:
                   pairs.append((secondary_user, secondary_password))
               report["second_qa_configured"] = len(pairs) == 2
               report["verified_accounts"] = 0
-              report["invalid_identity"] = {}
-              negative_control(report["invalid_identity"])
               for n, (user, password) in enumerate(pairs, 1):
                   evidence = report["account_" + str(n)] = {}
                   verify_account(user, password, evidence)
                   report["verified_accounts"] += 1
+              report["invalid_identity"] = {}
+              negative_control(report["invalid_identity"])
               report["result"] = "two_stored_qa_accounts_verified" if len(pairs) == 2 else "one_stored_qa_account_verified"
 
 
