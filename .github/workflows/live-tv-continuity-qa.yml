@@ -1,4 +1,4 @@
-name: Measure same-provider broadcast control
+name: Verify US cable continuity after recovery
 on:
   push:
     branches: [diagnostics/live-tv-continuity-20261204]
@@ -11,12 +11,12 @@ jobs:
   observe:
     name: Observe ${{ matrix.role }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 19
+    timeout-minutes: 23
     strategy:
       fail-fast: false
       max-parallel: 1
       matrix:
-        role: [control]
+        role: [food, hgtv]
     steps:
       - name: Prepare local video decoder
         shell: bash
@@ -52,7 +52,7 @@ jobs:
           HOST = "api.snaptvnow.com"
           USER = "dieguito2026"
           AGENT = "SNAPTVNOW-Operations-Live-Continuity/1.0"
-          DURATION = 720
+          DURATION = 900
           INTERVAL = 60
           MAX_CATALOG = 36 * 1024 * 1024
           ROLES = ("food", "hgtv", "control")
