@@ -113,6 +113,12 @@ jobs:
                           record = {'stage': stage, 'http': code}
                           self.report.append(record)
                           if code not in (200, 206):
+                              try:
+                                  detail = json.loads(response.read(4096)).get('error')
+                                  if isinstance(detail, str) and detail in CODES:
+                                      record['reason'] = detail
+                              except (ValueError, UnicodeError, AttributeError):
+                                  pass
                               raise Failure('http_error')
                           if partial and offset and code != 206:
                               raise Failure('range_ignored')
@@ -266,63 +272,78 @@ jobs:
               raise Failure('insufficient_segments')
           
           
-          def run(password):
-              probe = Probe(); q = {'username':ACCOUNT, 'password':password}
-              catalog = {'result':'unverified'}; sources = []; selected_entry = None
-              def fetch_json(stage, **params):
-                  form = urlencode({**q, **params}).encode('ascii')
-                  data, _ = probe.get(stage, BASE + '/player_api.php', CATALOG_LIMIT, form=form)
-                  try:
-                      return json.loads(data)
-                  except (UnicodeError, ValueError):
-                      raise Failure('invalid_catalog') from None
-              def note(exc):
-                  return str(exc) if isinstance(exc, Failure) else 'invalid_response'
-              def check(path, hls, label, **fields):
-                  try:
-                      result = read_media(probe, BASE + path, hls=hls, label=label)
-                  except Exception as err:
-                      result = {'result':'unverified','reason':note(err)}
-                  sources.append({'entry':label, **fields, **result})
-              creds = '/' + quote(ACCOUNT, safe='') + '/' + quote(password, safe='') + '/'
-              try:
-                  rows = fetch_json('series_catalog', action='get_series')
-                  if not isinstance(rows, list):
-                      raise Failure('invalid_catalog')
-                  matches = [r for r in rows if isinstance(r,dict) and title_key(r.get('name')) in TITLE_KEYS and numeric(r.get('series_id'))]
-                  if len(matches) > 1:
-                      own = [r for r in matches if isinstance(r.get('smn_profile'), dict) and r['smn_profile'].get('id') == 'comedy-muertos-sl']
-                      if len(own) == 1:
-                          matches = own
-                  if len(matches) != 1:
-                      raise Failure('series_ambiguous' if matches else 'series_not_found')
-                  series_id = numeric(matches[0]['series_id'])
-                  info = fetch_json('series_details', action='get_series_info', series_id=series_id)
-                  rows = info.get('episodes', {}).get('3', [])
-                  episodes = [r for r in rows if isinstance(r, dict) and numeric(r.get('episode_num')) == '5' and str(r.get('season', 3))=='3' and numeric(r.get('id'))]
-                  if len(episodes) != 1:
-                      raise Failure('episode_ambiguous' if episodes else 'episode_not_found')
-                  ep = episodes[0]; public_id = numeric(ep['id']); ext = str(ep.get('container_extension','')).lower()
-                  if ext not in FORMAT:
-                      raise Failure('unsupported_extension')
-                  selected_entry = (public_id, ext)
-                  catalog = {'result':'found', 'matches_incident_reference':public_id == OBSERVED_ID, 'extension':ext}
-                  check('/series' + creds + public_id + '.' + ext, ext == 'm3u8', 'series')
-              except Exception as err:
-                  catalog = {'result':'unverified','reason':note(err)}
-              if selected_entry != (OBSERVED_ID, OBSERVED_EXT):
-                  check('/series' + creds + OBSERVED_ID + '.' + OBSERVED_EXT, True, 'observed_entry')
-              check('/exclusive' + creds + EPISODE + '.m3u8', True, 'exclusive')
-              return {'catalog':catalog, 'entries':sources, 'requests':probe.report}
+          """Scoped follow-up after the first DNS check. No third-party endpoints."""
+          import json
+          import os
+          import uuid
+          from urllib.error import HTTPError, URLError
+          from urllib.parse import quote
+          from urllib.request import Request
+          
+          CODES = set('xtream_unavailable session_required invalid_credentials content_disabled media_unavailable invalid_playlist exclusive_resource exclusive_media exclusive_redirect exclusive_not_video media_empty media_missing media_origin_changed source_not_allowed source_redirect source_too_large source_unavailable comedy_source_not_allowed comedy_source_unavailable title_not_allowed exclusive_unavailable media_origin_unapproved provider_unavailable upstream_unavailable upstream_http upstream_timeout exclusive_capacity playback_expired playback_superseded connection_limit provider_inactive panel_unavailable'.split())
           
           
-          if __name__ == '__main__':
-              password = os.environ.get('DIEGUITO2026_PASSWORD')
-              if not password:
-                  print('{"result":"missing_test_account_secret"}')
-                  sys.exit(2)
+          def operation(probe, label, body):
+              request = Request(BASE + '/', data=json.dumps(body).encode(), headers={'Content-Type':'application/json', 'Accept-Encoding':'identity', 'User-Agent':'SNAPTVNOW-DNS-QA/1.0'})
               try:
-                  print(json.dumps(run(password), separators=(',',':')))
+                  response = probe.open(request, timeout=probe.remaining())
+              except HTTPError as problem:
+                  response = problem
+              except (TimeoutError, URLError):
+                  return {'stage':label, 'result':'network_error'}, {}
+              with response:
+                  report = {'stage':label, 'http':response.status}
+                  try:
+                      payload = json.loads(response.read(32 * 1024))
+                  except (ValueError, UnicodeError):
+                      payload = {}
+                  if not isinstance(payload, dict):
+                      payload = {}
+                  if response.status != 200:
+                      reason = payload.get('error')
+                      report['reason'] = reason if isinstance(reason,str) and reason in CODES else 'unspecified'
+                  return report,payload
+          
+          
+          def run_followup(password):
+              p=Probe()
+              creds = quote(ACCOUNT,safe='') + '/' + quote(password,safe='')
+              safe_report=[]
+              try:
+                  target = read_media(p, BASE+'/series/'+creds+'/'+OBSERVED_ID+'.m3u8', hls=True,label='target_dns')
+                  safe_report.append({'stage':'target_dns_validation',**target})
+              except Failure:
+                  pass
+              try:
+                  control=read_media(p, BASE+'/exclusive/'+creds+'/comedy-muertos-sl-s3e4.m3u8', hls=True, label='adjacent_control')
+              except Failure as err:
+                  control={'result':'unverified','reason':str(err)}
+              safe_report.append(control)
+              safe_report.extend(p.report)
+              label,auth=operation(p,'session',{'op':'auth','username':ACCOUNT,'password':password})
+              safe_report.append(label)
+              session=auth.get('access_token')
+              if label.get('http')!=200 or not isinstance(session,str) or not session:
+                  return safe_report
+              try:
+                  info,prep=operation(p,'prepare_target',{'op':'gnula_token','access_token':session,'id':EPISODE,'request_id':str(uuid.uuid4()),'revision':1})
+                  safe_report.append(info)
+                  if info.get('http')==200:
+                      try:
+                          url=safe_absolute(prep.get('url'))
+                          check=read_media(p,url,hls=True,label='target_media')
+                          safe_report.append({'stage':'target_media_validation',**check})
+                      except Failure as err:
+                          safe_report.append({'stage':'target_media_validation','reason':str(err)})
+                      if prep.get('lease_id') and prep.get('request_id'):
+                          operation(p,'release',{'op':'playback_release','access_token':session,'lease_id':prep['lease_id'],'request_id':prep['request_id']})
+              finally:
+                  operation(p,'logout',{'op':'logout','access_token':session})
+              return safe_report
+          
+          
+          if __name__=='__main__':
+              try:
+                  print(json.dumps({'observations':run_followup(os.environ['DIEGUITO2026_PASSWORD'])}, separators=(',',':')))
               except Exception:
-                  print('{"result":"probe_failed"}')
-                  sys.exit(1)
+                  print('{"result":"followup_unavailable"}')
