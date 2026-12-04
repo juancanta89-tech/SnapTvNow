@@ -1,0 +1,328 @@
+name: DNS episode check
+on:
+  push:
+    branches: ['diagnostics/dns-series-20261203']
+    paths: ['.github/workflows/dns-episode-check.yml']
+permissions: {}
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 4
+    steps:
+      - name: Check first-party playback
+        shell: python
+        env:
+          DIEGUITO2026_PASSWORD: ${{ secrets.DIEGUITO2026_PASSWORD }}
+        run: |
+          """Bounded, same-origin SNAPTVNOW subscriber DNS checks for Muertos S.L. S03E05."""
+          import json
+          import os
+          import re
+          import sys
+          import time
+          from urllib.error import HTTPError
+          from urllib.parse import quote, unquote, urlencode, urljoin, urlsplit
+          from urllib.request import HTTPRedirectHandler, Request, build_opener
+          
+          HOST = 'api.snaptvnow.com'
+          BASE = 'https://' + HOST
+          ACCOUNT = 'dieguito2026'
+          EPISODE = 'comedy-muertos-sl-s3e5'
+          OBSERVED_ID = '52675'
+          OBSERVED_EXT = 'm3u8'
+          TITLE_KEYS = {'muertossl', 'deathinc'}
+          CATALOG_LIMIT = 20 * 1024 * 1024
+          MANIFEST_LIMIT = 384 * 1024
+          SAMPLE = 64 * 1024
+          FORMAT = {'mkv', 'mp4', 'ts', 'm3u8', 'm4v', 'webm', 'mov'}
+          
+          
+          class Failure(Exception):
+              pass
+          
+          
+          def safe_absolute(value, base=BASE + '/'):
+              if not isinstance(value, str) or not value.strip() or len(value) > 16000:
+                  raise Failure('invalid_url')
+              if re.search(r'[\x00-\x20\x7f\\]', value) or re.search(r'[\r\n\x00\\]', unquote(value)):
+                  raise Failure('invalid_url')
+              try:
+                  url = urljoin(base, value)
+                  parsed = urlsplit(url)
+                  ok = (parsed.scheme == 'https' and parsed.hostname == HOST and parsed.port in (None, 443)
+                        and parsed.username is None and parsed.password is None and not parsed.fragment)
+              except (ValueError, UnicodeError):
+                  raise Failure('invalid_url') from None
+              if not ok:
+                  raise Failure('off_origin')
+              return url
+          
+          
+          class NoRedirect(HTTPRedirectHandler):
+              def redirect_request(self, *args):
+                  return None
+          
+          
+          class Probe:
+              def __init__(self):
+                  self.open = build_opener(NoRedirect()).open
+                  self.deadline = time.monotonic() + 115
+                  self.requests = 0
+                  self.bytes = 0
+                  self.report = []
+          
+              def remaining(self):
+                  t = self.deadline - time.monotonic()
+                  if t < .1:
+                      raise Failure('time_budget')
+                  return min(12.0, t)
+          
+              def get(self, stage, url, limit, *, partial=False, offset=0, complete=True, form=None):
+                  url = safe_absolute(url)
+                  redirects = 0
+                  while True:
+                      timeout = self.remaining()
+                      self.requests += 1
+                      if self.requests > 22 or self.bytes >= 24 * 1024 * 1024:
+                          raise Failure('request_budget')
+                      headers = {'Accept-Encoding': 'identity', 'User-Agent': 'SNAPTVNOW-DNS-QA/1.0'}
+                      if form is not None:
+                          if urlsplit(url).path != '/player_api.php' or urlsplit(url).query:
+                              raise Failure('unexpected_catalog_endpoint')
+                          headers['Content-Type'] = 'application/x-www-form-urlencoded'
+                      if partial:
+                          headers['Range'] = 'bytes=%d-%d' % (offset, offset + limit - 1)
+                      try:
+                          response = self.open(Request(url, headers=headers, data=form), timeout=timeout)
+                      except HTTPError as err:
+                          response = err
+                      except (OSError, ValueError):
+                          self.report.append({'stage': stage, 'result': 'network_error'})
+                          raise Failure('network_error') from None
+                      with response:
+                          code = response.status
+                          if code in (301, 302, 303, 307, 308):
+                              self.report.append({'stage': stage, 'http': code})
+                              redirects += 1
+                              if redirects > 3:
+                                  raise Failure('redirect_limit')
+                              url = safe_absolute(response.headers.get('Location'), url)
+                              if form is not None and (code not in (307, 308) or urlsplit(url).path != '/player_api.php' or urlsplit(url).query):
+                                  raise Failure('unexpected_catalog_redirect')
+                              continue
+                          record = {'stage': stage, 'http': code}
+                          self.report.append(record)
+                          if code not in (200, 206):
+                              raise Failure('http_error')
+                          if partial and offset and code != 206:
+                              raise Failure('range_ignored')
+                          if code == 206:
+                              matched = re.fullmatch(r'bytes (\d+)-(\d+)/(?:\d+|\*)', response.headers.get('Content-Range', ''))
+                              if not matched or int(matched.group(1)) != offset:
+                                  raise Failure('invalid_range')
+                          record['type'] = mime_group(response.headers.get_content_type())
+                          result = bytearray()
+                          read_limit = limit + int(complete)
+                          while len(result) < read_limit:
+                              self.remaining()
+                              block = response.read1(min(65536, read_limit - len(result)))
+                              if not block:
+                                  break
+                              result.extend(block)
+                              self.bytes += len(block)
+                              if self.bytes > 24 * 1024 * 1024:
+                                  raise Failure('byte_budget')
+                          record['bytes_read'] = len(result)
+                          if complete and len(result) > limit:
+                              raise Failure('body_limit')
+                          if partial and offset and len(result) > limit:
+                              raise Failure('invalid_range')
+                          return bytes(result), url
+          
+          
+          def mime_group(text):
+              if text in ('application/json', 'text/json'):
+                  return 'json'
+              if text in ('application/vnd.apple.mpegurl', 'application/x-mpegurl', 'audio/mpegurl'):
+                  return 'playlist'
+              if text.startswith('video/'):
+                  return 'video'
+              if text.startswith('audio/'):
+                  return 'audio'
+              if text == 'application/octet-stream':
+                  return 'binary'
+              return 'other'
+          
+          
+          def numeric(x):
+              return str(x) if re.fullmatch(r'[0-9]{1,16}', str(x)) else ''
+          
+          
+          def title_key(value):
+              text = re.sub(r'\s*[\[(](?:19|20)\d\d[\])]\s*$', '', str(value))
+              return re.sub('[^a-z0-9]', '', text.lower())
+          
+          
+          def signature(data):
+              if len(data) < 564:
+                  return None
+              if data.startswith(b'\x1a\x45\xdf\xa3') and (b'matroska' in data[:512] or b'webm' in data[:512]):
+                  return 'matroska'
+              if data[4:8] == b'ftyp' and 8 <= int.from_bytes(data[:4], 'big') <= len(data):
+                  return 'mp4'
+              # Fragmented MP4: require a moof atom, allowing optional leading styp/sidx/emsg/free.
+              pos = 0
+              for _ in range(10):
+                  if pos + 8 > len(data):
+                      break
+                  length = int.from_bytes(data[pos:pos+4], 'big')
+                  tag = data[pos+4:pos+8]
+                  if tag == b'moof' and 16 <= length <= len(data) - pos - 16:
+                      nxt = pos + length
+                      if data[nxt+4:nxt+8] == b'mdat':
+                          return 'fmp4'
+                  if tag not in (b'styp', b'sidx', b'emsg', b'free', b'prft') or length < 8:
+                      break
+                  pos += length
+              for step in (188, 192, 204):
+                  for start in range(min(step, len(data) - 3 * step - 3)):
+                      if all(data[i] == 0x47 and (data[i+3] & 0x30) for i in (start, start+step, start+2*step, start+3*step)):
+                          return 'mpegts'
+              return None
+          
+          
+          def playlist(data):
+              if len(data) > MANIFEST_LIMIT:
+                  raise Failure('playlist_limit')
+              try:
+                  lines = [line.strip() for line in data.decode('utf-8-sig').splitlines() if line.strip()]
+              except UnicodeDecodeError:
+                  raise Failure('unrecognized_media') from None
+              if not lines or lines[0] != '#EXTM3U':
+                  raise Failure('unrecognized_media')
+              return lines
+          
+          
+          def read_media(probe, root, *, hls, label):
+              if hls:
+                  data, base = probe.get(label + '_root', root, MANIFEST_LIMIT)
+              else:
+                  data, base = probe.get(label + '_root', root, SAMPLE, partial=True, complete=False)
+                  kind = signature(data)
+                  if kind:
+                      return {'result': 'media_prefix', 'signature': kind}
+                  if not data.lstrip(b'\xef\xbb\xbf').startswith(b'#EXTM3U'):
+                      raise Failure('unrecognized_media')
+                  if len(data) == SAMPLE:
+                      raise Failure('partial_playlist')
+              lines = playlist(data)
+              for depth in range(3):
+                  variants = [i for i,line in enumerate(lines) if line.startswith('#EXT-X-STREAM-INF:')]
+                  if not variants:
+                      break
+                  i = variants[0] + 1
+                  if depth >= 2 or i >= len(lines) or lines[i].startswith('#'):
+                      raise Failure('invalid_variant')
+                  data, base = probe.get(label + '_variant', safe_absolute(lines[i], base), MANIFEST_LIMIT)
+                  lines = playlist(data)
+              output = []
+              segment = False
+              encrypted = False
+              byte_range = None
+              previous_url = None
+              previous_end = 0
+              seen = set()
+              for line in lines:
+                  if line.startswith('#EXT-X-KEY:'):
+                      encrypted = not bool(re.search(r'(?:^|[:,])METHOD=NONE(?:,|$)', line))
+                  elif line.startswith('#EXTINF:'):
+                      segment = True
+                  elif line.startswith('#EXT-X-BYTERANGE:'):
+                      byte_range = re.fullmatch(r'(\d+)(?:@(\d+))?', line.split(':', 1)[1])
+                      if not byte_range:
+                          raise Failure('unsupported_range')
+                  elif not line.startswith('#') and segment:
+                      if encrypted:
+                          raise Failure('encrypted_segments_unverified')
+                      url = safe_absolute(line, base)
+                      if byte_range:
+                          size = int(byte_range[1]); explicit = byte_range[2]
+                          if size < 1 or (explicit is None and previous_url != url):
+                              raise Failure('invalid_range')
+                          offset = int(explicit) if explicit is not None else previous_end
+                          previous_end = offset + size
+                      else:
+                          size, offset, previous_end = SAMPLE, 0, 0
+                      if (url, offset) not in seen:
+                          sample, _ = probe.get(label + '_segment_' + str(len(output)+1), url, min(size,SAMPLE), partial=True, offset=offset, complete=False)
+                          kind = signature(sample)
+                          if kind not in ('mpegts', 'fmp4'):
+                              raise Failure('unrecognized_segment')
+                          output.append(kind); seen.add((url, offset))
+                          if len(output) == 2:
+                              return {'result':'two_media_segments', 'signatures':output}
+                      previous_url = url
+                      segment, byte_range = False, None
+              raise Failure('insufficient_segments')
+          
+          
+          def run(password):
+              probe = Probe(); q = {'username':ACCOUNT, 'password':password}
+              catalog = {'result':'unverified'}; sources = []; selected_entry = None
+              def fetch_json(stage, **params):
+                  form = urlencode({**q, **params}).encode('ascii')
+                  data, _ = probe.get(stage, BASE + '/player_api.php', CATALOG_LIMIT, form=form)
+                  try:
+                      return json.loads(data)
+                  except (UnicodeError, ValueError):
+                      raise Failure('invalid_catalog') from None
+              def note(exc):
+                  return str(exc) if isinstance(exc, Failure) else 'invalid_response'
+              def check(path, hls, label, **fields):
+                  try:
+                      result = read_media(probe, BASE + path, hls=hls, label=label)
+                  except Exception as err:
+                      result = {'result':'unverified','reason':note(err)}
+                  sources.append({'entry':label, **fields, **result})
+              creds = '/' + quote(ACCOUNT, safe='') + '/' + quote(password, safe='') + '/'
+              try:
+                  rows = fetch_json('series_catalog', action='get_series')
+                  if not isinstance(rows, list):
+                      raise Failure('invalid_catalog')
+                  matches = [r for r in rows if isinstance(r,dict) and title_key(r.get('name')) in TITLE_KEYS and numeric(r.get('series_id'))]
+                  if len(matches) > 1:
+                      own = [r for r in matches if isinstance(r.get('smn_profile'), dict) and r['smn_profile'].get('id') == 'comedy-muertos-sl']
+                      if len(own) == 1:
+                          matches = own
+                  if len(matches) != 1:
+                      raise Failure('series_ambiguous' if matches else 'series_not_found')
+                  series_id = numeric(matches[0]['series_id'])
+                  info = fetch_json('series_details', action='get_series_info', series_id=series_id)
+                  rows = info.get('episodes', {}).get('3', [])
+                  episodes = [r for r in rows if isinstance(r, dict) and numeric(r.get('episode_num')) == '5' and str(r.get('season', 3))=='3' and numeric(r.get('id'))]
+                  if len(episodes) != 1:
+                      raise Failure('episode_ambiguous' if episodes else 'episode_not_found')
+                  ep = episodes[0]; public_id = numeric(ep['id']); ext = str(ep.get('container_extension','')).lower()
+                  if ext not in FORMAT:
+                      raise Failure('unsupported_extension')
+                  selected_entry = (public_id, ext)
+                  catalog = {'result':'found', 'matches_incident_reference':public_id == OBSERVED_ID, 'extension':ext}
+                  check('/series' + creds + public_id + '.' + ext, ext == 'm3u8', 'series')
+              except Exception as err:
+                  catalog = {'result':'unverified','reason':note(err)}
+              if selected_entry != (OBSERVED_ID, OBSERVED_EXT):
+                  check('/series' + creds + OBSERVED_ID + '.' + OBSERVED_EXT, True, 'observed_entry')
+              check('/exclusive' + creds + EPISODE + '.m3u8', True, 'exclusive')
+              return {'catalog':catalog, 'entries':sources, 'requests':probe.report}
+          
+          
+          if __name__ == '__main__':
+              password = os.environ.get('DIEGUITO2026_PASSWORD')
+              if not password:
+                  print('{"result":"missing_test_account_secret"}')
+                  sys.exit(2)
+              try:
+                  print(json.dumps(run(password), separators=(',',':')))
+              except Exception:
+                  print('{"result":"probe_failed"}')
+                  sys.exit(1)
