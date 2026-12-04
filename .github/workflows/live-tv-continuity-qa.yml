@@ -1,0 +1,339 @@
+name: Measure live TV continuity
+on:
+  push:
+    branches: [diagnostics/live-tv-continuity-20261204]
+    paths: [.github/workflows/live-tv-continuity-qa.yml]
+permissions: {}
+concurrency:
+  group: service-live-continuity-check
+  cancel-in-progress: false
+jobs:
+  observe:
+    name: Observe ${{ matrix.role }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 19
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix:
+        role: [food, hgtv, control]
+    steps:
+      - name: Prepare local video decoder
+        shell: bash
+        run: |
+          if ! command -v ffmpeg >/dev/null; then
+            sudo -n apt-get update -qq
+            sudo -n apt-get install -y -qq --no-install-recommends ffmpeg >/dev/null
+          fi
+          ffmpeg -version | head -n 1
+      - name: Observe one real signal with the operator QA account
+        env:
+          SNAP_QA_PASSWORD: ${{ secrets.DIEGUITO2026_PASSWORD }}
+          SNAP_QA_ROLE: ${{ matrix.role }}
+        shell: python
+        run: |
+          import os, sys
+          sys.argv = ["continuity", os.environ["SNAP_QA_ROLE"]]
+          """Bounded first-party MPEG-TS observation with the existing operator test line."""
+          import collections
+          import http.client
+          import json
+          import math
+          import os
+          import queue
+          import re
+          import subprocess
+          import sys
+          import threading
+          import time
+          import unicodedata
+          from urllib.parse import quote, urlencode
+          
+          HOST = "api.snaptvnow.com"
+          USER = "dieguito2026"
+          AGENT = "SNAPTVNOW-Operations-Live-Continuity/1.0"
+          DURATION = 720
+          INTERVAL = 60
+          MAX_CATALOG = 36 * 1024 * 1024
+          ROLES = ("food", "hgtv", "control")
+          PREFERRED_PUBLIC_ID = {"food":"1309", "hgtv":"1347", "control":"33309"}
+          
+          class Check(Exception):
+              pass
+          
+          def emit(**fields):
+              print(json.dumps(fields, separators=(",", ":")), flush=True)
+          
+          def api(password, action=None):
+              params = {"username": USER, "password": password}
+              if action:
+                  params["action"] = action
+              conn = http.client.HTTPSConnection(HOST, timeout=40)
+              try:
+                  conn.request("POST", "/player_api.php", body=urlencode(params), headers={
+                      "Content-Type": "application/x-www-form-urlencoded", "User-Agent": AGENT,
+                      "Accept-Encoding": "identity"})
+                  reply = conn.getresponse()
+                  if reply.status != 200:
+                      raise Check("api_http_" + str(reply.status))
+                  data = reply.read(MAX_CATALOG + 1)
+                  if len(data) > MAX_CATALOG:
+                      raise Check("catalog_size_limit")
+                  return json.loads(data)
+              finally:
+                  conn.close()
+          
+          def account_free(password):
+              summary = api(password)
+              info = summary.get("user_info", {}) if isinstance(summary, dict) else {}
+              if str(info.get("auth")) != "1" or str(info.get("status")).lower() != "active":
+                  raise Check("operator_line_unavailable")
+              try:
+                  active = int(info["active_cons"])
+                  limit = int(info["max_connections"])
+              except (KeyError, TypeError, ValueError):
+                  raise Check("capacity_unknown") from None
+              if active < 0 or limit < 1:
+                  raise Check("capacity_unknown")
+              return active == 0
+          
+          def clean(value):
+              raw = unicodedata.normalize("NFKD", str(value or "")[:250]).encode("ascii", "ignore").decode().upper()
+              return " ".join(re.findall("[A-Z0-9]+", raw))
+          
+          FOREIGN = re.compile(r"\b(?:CA|CANADA|CANADIAN|UK|GB|ENGLAND|AU|AUSTRALIA|MX|MEXICO|LATAM|LATINO|LATINA|LATINOAMERICA|ES|ESPANA|ESPANOL|ARG|BR|BRAZIL|BRAZILIAN|BRASIL|PORTUGAL|PT|POLSKA|ITALIA|ITALY|UKRAINE|CARIBBEAN|ARABIC|ARAB|INDIA)\b")
+          USA = re.compile(r"\b(?:US|USA|UNITED STATES|ESTADOS UNIDOS|AMERICAN)\b")
+          REGION = re.compile(r"\b(?:WICHITA|KAKE|KSNW|KWCH)\b")
+          TV_NETWORK = re.compile(r"\b(?:ABC|NBC|CBS)\b")
+          BAD_CONTROL = re.compile(r"\b(?:NEWS NOW|NEWS LIVE|NEWS 24|CBS NEWS|SPORTS|KIDS|FAMILY|MSNBC|CNBC|TELEMUNDO|UNIVERSO|COMEDY|MUSIC|WEATHER|DRAMA|GOLF|REALITY)\b")
+          
+          def match(role, name, category):
+              text = name + " " + category
+              if FOREIGN.search(text):
+                  return None
+              if role == "food" and not re.search(r"\bFOOD\s*NETWORK\b", name):
+                  return None
+              if role == "hgtv" and not re.search(r"\b(?:HG\s*TV|HOME AND GARDEN (?:TV|TELEVISION))\b", name):
+                  return None
+              local = REGION.search(name) is not None
+              if role == "control" and (not (TV_NETWORK.search(name) or local) or BAD_CONTROL.search(name)):
+                  return None
+              score = (100 if local and role == "control" else 0) + (25 if USA.search(text) else 0)
+              score += 12 if re.search(r"\b(?:EAST|CENTRAL)\b", name) else 0
+              score += 4 if re.search(r"\b(?:FHD|HD|1080)\b", name) else 0
+              score -= 8 if re.search(r"\b(?:BACKUP|SD|4K|UHD|HEVC|PLUS)\b", name) else 0
+              return score
+          
+          def pick(rows, categories):
+              chosen = {}
+              candidate_counts = collections.Counter()
+              mapping = {str(r.get("category_id")):clean(r.get("category_name")) for r in categories if isinstance(r,dict)}
+              for row in rows:
+                  if not isinstance(row,dict):
+                      continue
+                  sid = str(row.get("stream_id", ""))
+                  if not re.fullmatch(r"[1-9][0-9]{0,14}", sid):
+                      continue
+                  name = clean(row.get("name"))
+                  category = mapping.get(str(row.get("category_id")), "")
+                  for role in ROLES:
+                      score = match(role, name, category)
+                      if score is None:
+                          continue
+                      candidate_counts[role] += 1
+                      if sid == PREFERRED_PUBLIC_ID[role]:
+                          score += 1000
+                      if role not in chosen or score > chosen[role][0]:
+                          net = TV_NETWORK.search(name)
+                          network = (net.group() if net else ("ABC" if "KAKE" in name else "CBS" if "KWCH" in name else "NBC" if "KSNW" in name else "unspecified")) if role == "control" else role
+                          chosen[role] = (score, sid, network, bool(REGION.search(name)))
+              return chosen, candidate_counts
+          
+          class PictureObservation:
+              """Decode sampled actual keyframes; persist only counts and clock deltas."""
+              def __init__(self, start):
+                  self.start = start
+                  self.bins = [dict(frames=0, changes=0, clock_s=0.0) for _ in range(DURATION // INTERVAL)]
+                  self.last_clock = self.last_picture = self.last_wall = None
+                  self.last_change = None
+                  self.longest_static = 0.0
+                  self.longest_gap = 0.0
+                  self.discontinuities = 0
+                  self.pipe_drop = False
+                  self.proc = None
+                  self.feeds = queue.Queue(maxsize=128)
+                  cmd = ["ffmpeg", "-nostdin", "-hide_banner", "-nostats", "-loglevel", "info",
+                         "-protocol_whitelist", "pipe", "-f", "mpegts", "-threads", "2", "-skip_frame", "nokey",
+                         "-i", "pipe:0", "-map", "0:v:0", "-an", "-sn", "-dn", "-filter_threads", "1",
+                         "-vf", "select='isnan(prev_selected_t)+gte(t-prev_selected_t,2)+lt(t,prev_selected_t-5)',scale=32:18,format=gray,showinfo",
+                         "-vsync", "0", "-f", "null", "-"]
+                  try:
+                      self.proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+                  except OSError:
+                      self.pipe_drop = True
+                      return
+                  self.reader = threading.Thread(target=self.read_frames, daemon=True)
+                  self.writer = threading.Thread(target=self.feed_decoder, daemon=True)
+                  self.reader.start()
+                  self.writer.start()
+          
+              def read_frames(self):
+                  for line in self.proc.stderr:
+                      if b"Parsed_showinfo_" not in line or b"pts_time:" not in line:
+                          continue
+                      pts = re.search(rb"\bpts_time:\s*([\d.eE+\-]+)",line)
+                      sig = re.search(rb"\bchecksum:([0-9A-Fa-f]+)",line)
+                      if not pts or not sig:
+                          continue
+                      try:
+                          clock = float(pts[1])
+                      except ValueError:
+                          continue
+                      if not math.isfinite(clock):
+                          continue
+                      elapsed = time.monotonic() - self.start
+                      bin_ = self.bins[min(len(self.bins)-1, int(elapsed//INTERVAL))]
+                      bin_["frames"] += 1
+                      if self.last_clock is not None:
+                          delta = clock - self.last_clock
+                          if 0 <= delta <= 30:
+                              bin_["clock_s"] += delta
+                          else:
+                              self.discontinuities += 1
+                          changed = self.last_picture != sig[1]
+                          bin_["changes"] += int(changed)
+                          self.longest_static = max(self.longest_static, elapsed-self.last_change)
+                          if changed:
+                              self.last_change = elapsed
+                      else:
+                          self.last_change = elapsed
+                      self.longest_gap = max(self.longest_gap, elapsed - (self.last_wall or 0))
+                      self.last_wall, self.last_clock, self.last_picture = elapsed, clock, sig[1]
+          
+              def feed_decoder(self):
+                  try:
+                      while True:
+                          data = self.feeds.get()
+                          if data is None:
+                              break
+                          self.proc.stdin.write(data)
+                  except (BrokenPipeError, OSError):
+                      self.pipe_drop = True
+                  finally:
+                      try:
+                          self.proc.stdin.close()
+                      except OSError:
+                          pass
+          
+              def feed(self, chunk):
+                  if self.proc is None or self.pipe_drop:
+                      return
+                  try:
+                      self.feeds.put(chunk, timeout=0.15)
+                  except queue.Full:
+                      self.pipe_drop = True  # Local decoder fell behind. Keep measuring the network.
+          
+              def close(self):
+                  if self.proc is None:
+                      return
+                  try:
+                      self.feeds.put(None, timeout=1)
+                      self.proc.wait(timeout=4)
+                  except (queue.Full,subprocess.TimeoutExpired):
+                      self.pipe_drop = True
+                      self.proc.kill()
+                      self.proc.wait(timeout=2)
+                  self.reader.join(timeout=1)
+                  if self.proc.returncode or self.reader.is_alive():
+                      self.pipe_drop = True
+          
+          def observe(password, role, sid):
+              conn = http.client.HTTPSConnection(HOST, timeout=25)
+              decoder = None
+              try:
+                  before = time.monotonic()
+                  path = "/live/" + USER + "/" + quote(password,safe="") + "/" + sid + ".ts"
+                  conn.request("GET", path, headers={"User-Agent":AGENT,"Accept-Encoding":"identity"})
+                  reply = conn.getresponse()
+                  headers_s = round(time.monotonic() - before, 1)
+                  if not 200 <= reply.status < 300 or reply.getheader("X-SMN-Live-Fallback"):
+                      emit(role=role,id=sid,http=reply.status,headers_s=headers_s,result="redirect_untested" if 300<=reply.status<400 else "fallback_different_channel" if reply.getheader("X-SMN-Live-Fallback") else "http_rejected")
+                      return
+                  start = time.monotonic()
+                  decoder = PictureObservation(start)
+                  volumes = [0]*len(decoder.bins)
+                  last_data = start
+                  longest_gap = 0
+                  first_data = None
+                  end = "completed"
+                  while time.monotonic() - start < DURATION:
+                      try:
+                          data = reply.read1(64*1024)
+                      except (TimeoutError, OSError, http.client.HTTPException):
+                          end = "read_timeout_or_connection_error"
+                          break
+                      now = time.monotonic()
+                      if not data:
+                          end = "eof"
+                          break
+                      elapsed = now - start
+                      if first_data is None:
+                          first_data = round(elapsed,1)
+                      volumes[min(len(volumes)-1,int(elapsed//INTERVAL))] += len(data)
+                      longest_gap = max(longest_gap, now-last_data)
+                      last_data = now
+                      decoder.feed(data)
+                  finish = time.monotonic()
+                  conn.close()
+                  decoder.close()
+                  # Do not count decoding artifacts during a failed or overrun local decoder as proof of a remote freeze.
+                  if first_data is None:
+                      end = "no_body"
+                  for i,item in enumerate(decoder.bins):
+                      item.update(bytes=volumes[i],clock_s=round(item["clock_s"],1))
+                  emit(role=role,id=sid,result=end,http=reply.status,headers_s=headers_s,first_body_s=first_data,
+                       duration_s=round(finish-start,1),longest_byte_gap_s=round(max(longest_gap,finish-last_data),1),
+                       decoder_complete=not decoder.pipe_drop,clock_discontinuities=decoder.discontinuities,
+                       max_static_span_between_samples_s=round(decoder.longest_static,1),
+                       longest_picture_gap_s=round(max(decoder.longest_gap,finish-start-(decoder.last_wall or 0)),1),
+                       minutes=decoder.bins)
+              finally:
+                  conn.close()
+                  if decoder is not None and decoder.proc is not None and decoder.proc.poll() is None:
+                      decoder.proc.kill()
+                      decoder.proc.wait(timeout=2)
+          
+          def main(role):
+              if role not in ("catalog", *ROLES):
+                  raise Check("role_invalid")
+              password = os.environ.get("SNAP_QA_PASSWORD")
+              if not password:
+                  raise Check("operator_test_line_not_configured")
+              if role != "catalog" and not account_free(password):
+                  time.sleep(25)
+                  if not account_free(password):
+                      raise Check("operator_line_in_use")
+              categories = api(password,"get_live_categories")
+              rows = api(password,"get_live_streams")
+              if not isinstance(rows,list) or not isinstance(categories,list):
+                  raise Check("unexpected_catalog")
+              chosen,counts = pick(rows,categories)
+              emit(catalog={k:{"candidates":counts[k],"selected_id":v[1],"network":v[2],"wichita":v[3]} for k,v in chosen.items()})
+              if role == "catalog":
+                  return
+              if role not in chosen:
+                  raise Check("channel_not_in_catalog")
+              if not account_free(password):
+                  raise Check("operator_line_in_use")
+              observe(password,role,chosen[role][1])
+          
+          if __name__ == "__main__":
+              try:
+                  main(sys.argv[1] if len(sys.argv)==2 else "")
+              except Check as e:
+                  emit(result=str(e))
+                  sys.exit(1)
+              except Exception as e:
+                  emit(result="verification_unavailable",error_class=type(e).__name__)
+                  sys.exit(1)
+          
