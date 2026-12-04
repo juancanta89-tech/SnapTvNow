@@ -161,30 +161,46 @@ jobs:
                   raise Stop('no_session')
               fields={'access_token':session}; allocation={}
               try:
-                  rows=operation('source_catalog',{**fields,'op':'series','server':SERVER},report,MAX_CATALOG)
+                  # The aggregate exposes entitled native group identifiers. Each group must then be queried before duplicate masking.
+                  index=operation('entitled_groups',{**fields,'op':'series'},report,MAX_CATALOG)
+                  if not isinstance(index,list):
+                      raise Stop('invalid_group_index')
+                  groups={x.get('_server') for x in index if isinstance(x,dict) and isinstance(x.get('_server'),str) and re.fullmatch(r'[A-Za-z0-9_-]{1,60}',x['_server']) and x['_server'] not in ('gnula','exclusive')}
+                  groups.add(SERVER)
+                  if len(groups)>8:
+                      raise Stop('group_scope_needs_review')
+                  rows=[]
+                  for number,group in enumerate(sorted(groups)):
+                      batch=operation('catalog_'+str(number+1),{**fields,'op':'series','server':group},report,MAX_CATALOG)
+                      if not isinstance(batch,list):
+                          raise Stop('invalid_source_catalog')
+                      rows.extend(x for x in batch if isinstance(x,dict) and x.get('_server')==group)
+                  report['source_catalog']={}
+                  possible_variants=any(re.search(r'(muertossl|deathinc)', re.sub(r'[^a-z0-9]','',str(row.get('name','')).lower())) for row in rows)
+                  report['source_catalog']['possible_name_variant']=possible_variants
                   if not isinstance(rows,list):
                       raise Stop('invalid_catalog')
                   if not rows:
                       raise Stop('source_catalog_empty')
-                  if not any(isinstance(row, dict) and row.get('_server') == SERVER for row in rows):
+                  if not any(isinstance(row, dict) and row.get('_server') in groups for row in rows):
                       raise Stop('source_catalog_unconfirmed')
                   candidates={}
                   for row in rows:
-                      if not isinstance(row,dict) or row.get('_server')!=SERVER:
+                      if not isinstance(row,dict) or row.get('_server') not in groups:
                           continue
                       near, by_title=name_year(row.get('name'))
                       if not near: continue
                       sid=numeric(row.get('series_id')); year=date_year(row)
                       if sid and year in (None,2024):
-                          candidates[sid]=by_title or year
+                          candidates[(row['_server'],sid)]=by_title or year
                   report['source_catalog']['matched_titles']='0' if not candidates else '1' if len(candidates)==1 else 'multiple'
                   if not candidates:
                       raise Stop('no_native_title')
                   if len(candidates)>4:
                       raise Stop('ambiguous_titles')
                   episodes=set()
-                  for index,(sid,year) in enumerate(candidates.items()):
-                      detail=operation('source_detail_'+str(index+1),{**fields,'op':'series_info','server':SERVER,'series_id':sid},report,2*1024*1024)
+                  for index,((group,sid),year) in enumerate(candidates.items()):
+                      detail=operation('source_detail_'+str(index+1),{**fields,'op':'series_info','server':group,'series_id':sid},report,2*1024*1024)
                       info=detail.get('info',{}); matches, embedded=name_year(info.get('name'))
                       if not matches or date_year(info) not in (None,2024) or not isinstance(detail.get('episodes'),dict):
                           continue
@@ -194,13 +210,13 @@ jobs:
                               continue
                           eid=numeric(ep.get('id')); ext=str(ep.get('container_extension') or '').lower()
                           if eid and ext in FORMATS:
-                              episodes.add((sid,eid,ext))
+                              episodes.add((group,sid,eid,ext))
                   report['exact_candidates']='0' if not episodes else '1' if len(episodes)==1 else 'multiple'
                   if len(episodes)!=1:
                       raise Stop('no_unique_native_episode')
-                  sid,eid,ext=episodes.pop()
+                  group,sid,eid,ext=episodes.pop()
                   report['exact_native_episode']=True
-                  allocation=operation('prepare',{**fields,'op':'stream_token','type':'series','server':SERVER,'series_id':sid,'id':eid,'ext':ext,'request_id':str(uuid.uuid4()),'revision':1},report)
+                  allocation=operation('prepare',{**fields,'op':'stream_token','type':'series','server':group,'series_id':sid,'id':eid,'ext':ext,'request_id':str(uuid.uuid4()),'revision':1},report)
                   sample(local_media_path(allocation.get('url')),report)
                   if report['media_start'].get('video')=='decoded' and report['media_start'].get('audio')=='decoded' and report['media_middle'].get('range_matches'):
                       report['outcome']='native_media_verified'
