@@ -1,4 +1,4 @@
-name: Verify US cable continuity after recovery
+name: Verify final US channel recovery
 on:
   push:
     branches: [diagnostics/live-tv-continuity-20261204]
@@ -6,7 +6,7 @@ on:
 permissions: {}
 concurrency:
   group: service-live-continuity-check
-  cancel-in-progress: false
+  cancel-in-progress: true
 jobs:
   observe:
     name: Observe ${{ matrix.role }}
@@ -310,7 +310,7 @@ jobs:
               if not password:
                   raise Check("operator_test_line_not_configured")
               if role != "catalog" and not account_free(password):
-                  time.sleep(25)
+                  time.sleep(55)
                   if not account_free(password):
                       raise Check("operator_line_in_use")
               categories = api(password,"get_live_categories")
