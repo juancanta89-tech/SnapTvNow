@@ -179,8 +179,12 @@ public class VodPlaybackSessionTest {
   }
 
   private PlaybackException httpError(int status){
+    return httpError(status,"");
+  }
+  private PlaybackException httpError(int status,String response){
     HttpDataSource.InvalidResponseCodeException cause=new HttpDataSource.InvalidResponseCodeException(
-        status,"Gateway",null,java.util.Collections.emptyMap(),new DataSpec(item.localConfiguration.uri),new byte[0]);
+        status,"Gateway",null,java.util.Collections.emptyMap(),new DataSpec(item.localConfiguration.uri),
+        response.getBytes(java.nio.charset.StandardCharsets.UTF_8));
     return new PlaybackException("HTTP failed",cause,PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS);
   }
   private void millis(long ms){Shadows.shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(ms));}
@@ -242,5 +246,51 @@ public class VodPlaybackSessionTest {
   @Test public void terminalErrorCancelsAnAlreadyQueuedTransientRetry(){
     session.start(item,-1,false);assertTrue(session.recover(httpError(522)));assertFalse(session.recover(httpError(403)));
     millis(30_000);verify(player,times(1)).prepare();
+  }
+
+  private static final String MANAGED_EPISODE="https://api.snaptvnow.com/exclusive/subscriber/test/episode-304.m3u8";
+  private PlaybackException expired(){return httpError(410,"{\"error\":\"playback_expired\"}");}
+  private void userPlay(boolean play){
+    intended=play;
+    session.onPlayWhenReadyChanged(play, Player.PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST);
+  }
+  private MediaItem playAndPause(String url){
+    MediaItem root=MediaItem.fromUri(url);
+    session.start(root,-1,false);session.onPlaybackStateChanged(Player.STATE_READY);
+    position=83_125;userPlay(false);
+    return root;
+  }
+  @Test public void expiredWhilePausedReentersOriginalEpisodeOnlyWhenPlayIsPressed(){
+    MediaItem root=playAndPause(MANAGED_EPISODE);
+    position=0;assertTrue(session.recover(expired()));assertTrue(session.recover(expired()));
+    millis(120_000);verify(player,times(1)).prepare();
+    userPlay(true);millis(500);
+    verify(player).setMediaItem(root,83_125);verify(player,times(2)).prepare();
+    assertFalse(session.recover(expired()));
+    assertEquals(83_125,history.position("subscriber-a","movie17"));
+  }
+  @Test public void independentPausesAfterSustainedPlaybackCanEachRecover(){
+    MediaItem root=playAndPause("https://api.snaptvnow.com/series/subscriber/test/304.mp4");
+    userPlay(true);assertTrue(session.recover(expired()));millis(500);
+    session.onPlaybackStateChanged(Player.STATE_READY);
+    when(player.isPlaying()).thenReturn(true);
+    position+=35_000;millis(5000);userPlay(false);userPlay(true);
+    assertTrue(session.recover(expired()));millis(500);
+    verify(player).setMediaItem(root,118_125);verify(player,times(3)).prepare();
+  }
+  @Test public void pauseCannotReopenRevokedSupersededOrRemovedContent(){
+    playAndPause(MANAGED_EPISODE);userPlay(true);
+    assertFalse(session.recover(httpError(410,"{\"error\":\"playback_superseded\"}")));
+    assertFalse(session.recover(httpError(410,"{\"error\":\"title_not_allowed\"}")));
+    assertFalse(session.recover(httpError(410)));
+    for(int status:new int[]{401,403,404})assertFalse(session.recover(httpError(status,"{\"error\":\"playback_expired\"}")));
+    millis(30_000);verify(player,times(1)).prepare();
+  }
+  @Test public void thirdPartySourceAndTemporaryUrlAreNeverReopenedAfterLeaseExpiry(){
+    for(String url:new String[]{"https://example.invalid/series/sub/test/304.mp4",
+        "https://api.snaptvnow.com/exclusive-media?t=temporary"}){
+      playAndPause(url);userPlay(true);assertFalse(session.recover(expired()));session.close();
+      session=new VodPlaybackSession(player, history, "subscriber-a", "movie17");
+    }
   }
 }
