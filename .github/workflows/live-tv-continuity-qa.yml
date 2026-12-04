@@ -1,4 +1,4 @@
-name: Measure live TV continuity
+name: Measure same-provider broadcast control
 on:
   push:
     branches: [diagnostics/live-tv-continuity-20261204]
@@ -16,7 +16,7 @@ jobs:
       fail-fast: false
       max-parallel: 1
       matrix:
-        role: [food, hgtv, control]
+        role: [control]
     steps:
       - name: Prepare local video decoder
         shell: bash
@@ -56,7 +56,7 @@ jobs:
           INTERVAL = 60
           MAX_CATALOG = 36 * 1024 * 1024
           ROLES = ("food", "hgtv", "control")
-          PREFERRED_PUBLIC_ID = {"food":"1309", "hgtv":"1347", "control":"33309"}
+          PREFERRED_PUBLIC_ID = {"food":"1309", "hgtv":"1347", "control":"1209"}
           
           class Check(Exception):
               pass
