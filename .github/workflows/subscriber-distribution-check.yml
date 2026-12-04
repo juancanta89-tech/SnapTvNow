@@ -1,0 +1,180 @@
+name: Verify subscriber DNS episode handoff
+on:
+  push:
+    branches: ['diagnostics/owner-direct-t3e5-20261204']
+    paths: ['.github/workflows/subscriber-distribution-check.yml']
+permissions: {}
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 4
+    steps:
+      - name: Check two episodes and an invalid identity through SNAP only
+        shell: python
+        env:
+          DIEGUITO2026_PASSWORD: ${{ secrets.DIEGUITO2026_PASSWORD }}
+          SNAP_DNS_QA2_USERNAME: ${{ secrets.SNAP_DNS_QA2_USERNAME }}
+          SNAP_DNS_QA2_PASSWORD: ${{ secrets.SNAP_DNS_QA2_PASSWORD }}
+        run: |
+          """Exercise the actual subscriber DNS only. Never connect to the delivery destination."""
+          import http.client
+          import hashlib
+          import json
+          import os
+          import re
+          import secrets
+          import sys
+          from urllib.parse import quote, unquote, urlencode, urlsplit
+
+          HOST = "api.snaptvnow.com"
+          SOURCE_AUTHORITY = "superxlatino.com:8880"
+          BRAND = "comedy-muertos-sl"
+          EPISODES = (4, 5)
+          SAFE_CREDENTIAL_PATH = re.compile(r"[A-Za-z0-9._~!$&'()*+,;=:@%\-]+")
+
+
+          class CheckFailed(Exception):
+              pass
+
+
+          def require(check, reason):
+              if not check:
+                  raise CheckFailed(reason)
+
+
+          def api(fields, report, limit):
+              conn = http.client.HTTPSConnection(HOST, timeout=20)
+              try:
+                  conn.request("POST", "/player_api.php", body=urlencode(fields),
+                               headers={"Content-Type": "application/x-www-form-urlencoded",
+                                        "Accept-Encoding": "identity"})
+                  response = conn.getresponse()
+                  report["http"] = response.status
+                  require(response.status == 200, "catalog_request_rejected")
+                  value = response.read(limit + 1)
+                  require(len(value) <= limit, "catalog_response_limit")
+                  return json.loads(value)
+              finally:
+                  conn.close()
+
+
+          def distribution_path(address):
+              if (not isinstance(address, str) or len(address) > 4096
+                      or re.search(r"[\s\x00-\x1f\x7f\\?#]", address)):
+                  return None
+              url = urlsplit(address)
+              if url.scheme != "http" or url.netloc != SOURCE_AUTHORITY:
+                  return None
+              parts = url.path.split("/")
+              if len(parts) != 5 or parts[:2] != ["", "series"]:
+                  return None
+              for field in parts[2:4]:
+                  if not SAFE_CREDENTIAL_PATH.fullmatch(field):
+                      return None
+                  decoded = unquote(field, errors="strict")
+                  if decoded in (".", "..") or re.search(r"[\s\x00-\x1f\x7f/\\?#%]", decoded):
+                      return None
+              return parts[4] if re.fullmatch(r"[1-9][0-9]{0,17}\.mp4", parts[4]) else None
+
+
+          def get_episode(path, report):
+              conn = http.client.HTTPSConnection(HOST, timeout=20)
+              try:
+                  conn.request("GET", path, headers={"Range": "bytes=0-15", "Accept-Encoding": "identity"})
+                  response = conn.getresponse()
+                  report["http"] = response.status
+                  require(response.status in (302, 307), "dns_handoff_unavailable")
+                  locations = response.headers.get_all("location", [])
+                  name = distribution_path(locations[0]) if len(locations) == 1 else None
+                  report["approved_media_destination"] = name is not None
+                  report["no_media_from_snap"] = response.read(1) == b""
+                  report["private_response"] = (
+                      "no-store" in {s.strip().lower() for s in (response.getheader("cache-control") or "").split(",")}
+                      and (response.getheader("referrer-policy") or "").strip().lower() == "no-referrer"
+                  )
+                  require(name and report["no_media_from_snap"] and report["private_response"], "invalid_handoff")
+                  return hashlib.sha256(locations[0].encode("utf-8")).digest()
+              finally:
+                  conn.close()
+
+
+          def verify_account(user, password, report):
+              fields = {"username": user, "password": password}
+              report["catalog"] = {}
+              catalog = api({**fields, "action": "get_series"}, report["catalog"], 5_000_000)
+              require(isinstance(catalog, list), "invalid_catalog")
+              matches = [row for row in catalog if isinstance(row, dict)
+                         and isinstance(row.get("smn_profile"), dict) and row["smn_profile"].get("id") == BRAND]
+              require(len(matches) == 1, "series_identity")
+              series_id = str(matches[0].get("series_id"))
+              require(re.fullmatch(r"[1-9][0-9]{0,15}", series_id), "series_identity")
+              report["detail"] = {}
+              detail = api({**fields, "action": "get_series_info", "series_id": series_id},
+                           report["detail"], 1_000_000)
+              season = detail.get("episodes", {}).get("3", [])
+              ids, destination_names = set(), set()
+              for number in EPISODES:
+                  rows = [ep for ep in season if isinstance(ep, dict) and str(ep.get("season", "3")) == "3"
+                          and str(ep.get("episode_num")) == str(number)]
+                  require(len(rows) == 1, "episode_identity")
+                  ep = rows[0]
+                  episode_id, ext = str(ep.get("id")), ep.get("container_extension")
+                  require(re.fullmatch(r"[1-9][0-9]{0,15}", episode_id) and ext in ("mp4","m3u8"), "episode_shape")
+                  if number == 5 and user.lower() == "dieguito2026":
+                      require(episode_id == "52675", "incident_id_changed")
+                  addr = urlsplit(ep.get("direct_source") or "")
+                  path = "/series/" + quote(user, safe="") + "/" + quote(password, safe="") + "/" + episode_id + "." + ext
+                  require(addr.scheme == "https" and addr.netloc == HOST and not addr.query and not addr.fragment
+                          and addr.path == path, "catalog_media_not_first_party")
+                  require(episode_id not in ids, "episode_collision")
+                  ids.add(episode_id)
+                  evidence = report["episode_" + str(number)] = {"first_party_catalog_url": True}
+                  destination_names.add(get_episode(path, evidence))
+              require(len(destination_names) == len(EPISODES), "same_provider_file_for_distinct_episodes")
+
+
+          def negative_control(report):
+              # Random nonexistent test identity. This is not an attempt against a customer account.
+              account = "invalidqa" + secrets.token_hex(9)
+              conn = http.client.HTTPSConnection(HOST, timeout=20)
+              try:
+                  conn.request("HEAD", "/series/" + account + "/invalid/52675.mp4")
+                  response = conn.getresponse()
+                  report.update(http=response.status, no_location=not response.getheader("location"))
+                  require(response.status in (401, 403, 404) and report["no_location"], "negative_control_failed")
+              finally:
+                  conn.close()
+
+
+          def check(report):
+              pw = os.environ.get("DIEGUITO2026_PASSWORD")
+              require(pw, "primary_qa_unavailable")
+              pairs = [("dieguito2026", pw)]
+              secondary_user = os.environ.get("SNAP_DNS_QA2_USERNAME", "")
+              secondary_password = os.environ.get("SNAP_DNS_QA2_PASSWORD", "")
+              require(bool(secondary_user) == bool(secondary_password), "secondary_config_incomplete")
+              if secondary_user:
+                  require(secondary_user.strip().lower() != pairs[0][0], "secondary_must_be_distinct")
+                  pairs.append((secondary_user, secondary_password))
+              report["second_qa_configured"] = len(pairs) == 2
+              report["verified_accounts"] = 0
+              report["invalid_identity"] = {}
+              negative_control(report["invalid_identity"])
+              for n, (user, password) in enumerate(pairs, 1):
+                  evidence = report["account_" + str(n)] = {}
+                  verify_account(user, password, evidence)
+                  report["verified_accounts"] += 1
+              report["result"] = "two_stored_qa_accounts_verified" if len(pairs) == 2 else "one_stored_qa_account_verified"
+
+
+          if __name__ == "__main__":
+              report = {"provider_requests": 0, "playback_on_television_tested": False}
+              try:
+                  check(report)
+              except CheckFailed as err:
+                  report["result"] = str(err)
+              except Exception:
+                  # Network exceptions can contain complete URLs; never log the exception itself.
+                  report["result"] = "verification_incomplete"
+              print(json.dumps(report, separators=(",", ":")))
+              sys.exit(0 if report["result"] in ("one_stored_qa_account_verified", "two_stored_qa_accounts_verified") else 1)
