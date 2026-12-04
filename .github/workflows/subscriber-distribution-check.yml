@@ -134,11 +134,10 @@ jobs:
 
 
           def negative_control(report):
-              # Random nonexistent test identity. This is not an attempt against a customer account.
-              account = "invalidqa" + secrets.token_hex(9)
+              # An anonymous episode request has no username or password for any provider.
               conn = http.client.HTTPSConnection(HOST, timeout=20)
               try:
-                  conn.request("HEAD", "/series/" + account + "/invalid/52675.mp4")
+                  conn.request("HEAD", "/series/52675.mp4")
                   response = conn.getresponse()
                   report.update(http=response.status, no_location=not response.getheader("location"))
                   require(response.status in (401, 403, 404) and report["no_location"], "negative_control_failed")
