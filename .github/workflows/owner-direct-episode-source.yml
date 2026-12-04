@@ -1,0 +1,48 @@
+name: Check owner DNS source identity
+on:
+  push:
+    branches: ['diagnostics/owner-direct-t3e5-20261204']
+    paths: ['.github/workflows/owner-direct-episode-source.yml']
+permissions: {}
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    steps:
+      - name: Check the source identity without following the destination
+        shell: python
+        env:
+          DIEGUITO2026_PASSWORD: ${{ secrets.DIEGUITO2026_PASSWORD }}
+        run: |
+          import base64, hashlib, hmac, http.client, json, os, sys
+          from urllib.parse import quote, unquote, urlsplit
+          def verify(result):
+              provider = 'http://superxlatino.com:8880'
+              c = http.client.HTTPSConnection('api.snaptvnow.com', port=443, timeout=20)
+              try:
+                  path = '/series/dieguito2026/' + quote(os.environ['DIEGUITO2026_PASSWORD'], safe='') + '/52675.mp4'
+                  c.request('HEAD', path, headers={'Accept-Encoding':'identity'})
+                  r = c.getresponse()
+                  result['http'] = r.status
+                  loc = r.headers.get_all('location', [])
+                  if r.status not in (302,307) or len(loc) != 1:
+                      return
+                  u = urlsplit(loc[0])
+                  if u.scheme+'://'+u.netloc != provider or u.query or u.fragment:
+                      return
+                  sep = u.path.split('/')
+                  if len(sep) != 5 or sep[:2] != ['', 'series']:
+                      return
+                  identity = 'feed-account|' + json.dumps([provider,'/get.php',unquote(sep[2],errors='strict')], ensure_ascii=False, separators=(',',':'))
+                  source_id = base64.urlsafe_b64encode(hashlib.sha256(identity.encode()).digest()).rstrip(b'=')
+                  result['selected_source_matches_david'] = hmac.compare_digest(hashlib.sha256(b'dns-pilot-identity:' + source_id).hexdigest(), '5c0c0b1aac7cd7ccb0c43e5d48e3cad8c04a1a191ecfa296cf497a447924809b')
+                  result['known_filename_match'] = sep[4] == '548807.mp4'
+              finally:
+                  c.close()
+          result = {'http':None,'selected_source_matches_david':False,'known_filename_match':False}
+          try:
+              verify(result)
+          except Exception:
+              pass
+          print(json.dumps(result,separators=(',',':')))
+          sys.exit(0 if result['http'] in (302,307) and result['selected_source_matches_david'] else 1)
