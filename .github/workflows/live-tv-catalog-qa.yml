@@ -57,15 +57,16 @@ jobs:
                   if label not in ("FOODNETWORK","HGTV","KAKE","KSNW","KWCH","ABC","NBC","CBS","WABC","WNBC","WCBS","KABC","KNBC","KCBS"):
                       continue
                   markers = ("USA","US","UNITED STATES","AMERICAN","ENGLISH","EAST","WEST","WICHITA","KANSAS","HD","FHD","SD","CA","CANADA","UK","LATINO","LATIN","ESPAÑOL","MEXICO","MX","NEW YORK","NEW JERSEY","CHICAGO","LOS ANGELES","DETROIT","MIAMI","NEWS","SPORTS","NOW","WEATHER","BOSTON","LOCAL","WABC","WNBC","WCBS")
+                  title_markers = [m for m in markers if re.search(r"(?<![\w])"+re.escape(m)+r"(?![\w])",name)]
                   tags = [m for m in markers if re.search(r"(?<![\w])"+re.escape(m)+r"(?![\w])",name+" "+category)]
                   profile = row.get("smn_profile") if isinstance(row.get("smn_profile"), dict) else {}
                   provider = str(profile.get("server", "")).lower()
                   safe_provider = provider if provider in ("ccf","local","local-tv","public","official","gnula") else "other"
                   asset = str(profile.get("id", ""))
                   format_hint = str(row.get("container_extension", "")).lower()
-                  projected.setdefault(label,[]).append({"id":int(channel_id),"tags":tags,"provider":safe_provider,"asset":int(asset) if re.fullmatch(r"[0-9]{1,12}",asset) else None,"suggested_format":format_hint if format_hint in ("ts","m3u8") else "unspecified"})
+                  projected.setdefault(label,[]).append({"id":int(channel_id),"tags":tags,"name_tags":title_markers,"provider":safe_provider,"asset":int(asset) if re.fullmatch(r"[0-9]{1,12}",asset) else None,"suggested_format":format_hint if format_hint in ("ts","m3u8") else "unspecified"})
               for label,items in projected.items():
-                  print(json.dumps({"network":label,"count":len(items),"first":items[:18]}))
+                  print(json.dumps({"network":label,"count":len(items),"first":[a for a in items if a["id"] in (1209,1387,1201,1371,33306,33309,1309,1347,247,331)]}))
               print(json.dumps({"complete":True,"categories":len(categories),"channels":len(rows)}))
           
           try:
