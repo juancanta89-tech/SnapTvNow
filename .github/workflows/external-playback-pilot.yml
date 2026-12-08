@@ -1,4 +1,4 @@
-name: SNAPTVNOW external playback pilot 4
+name: SNAPTVNOW external playback pilot 5
 on:
   push:
     branches: [codex/external-playback-pilot-20261208-v2]
@@ -73,14 +73,14 @@ jobs:
           build_tools="$ANDROID_HOME/build-tools/35.0.0"
           "$build_tools/apksigner" verify "$apk"
           "$build_tools/aapt" dump badging "$apk" > package.txt
-          grep -F "name='com.snaptvnow.tv.playbackpilot4'" package.txt
-          grep -F "application-label:'SNAPTVNOW Prueba 4'" package.txt
+          grep -F "name='com.snaptvnow.tv.playbackpilot5'" package.txt
+          grep -F "application-label:'SNAPTVNOW Prueba 5'" package.txt
           grep -F "launchable-activity: name='com.snaptvnow.tv.ExternalPlaybackActivity'" package.txt
           openssl cms -encrypt -binary -aes-256-gcm -outform DER -in "$apk" -out SNAPTVNOW-Prueba.apk.cms .github/external-playback-pilot-cert.pem
       - name: Upload encrypted test APK
         uses: actions/upload-artifact@v4
         with:
-          name: SNAPTVNOW-external-playback-pilot-v4-encrypted
+          name: SNAPTVNOW-external-playback-pilot-v5-encrypted
           path: SNAPTVNOW-Prueba.apk.cms
           if-no-files-found: error
           retention-days: 1
@@ -103,7 +103,7 @@ jobs:
             bash scripts/test-external-playback-pilot.sh
             adb shell wm size 900x1440
             adb shell wm density 220
-            adb shell am force-stop com.snaptvnow.tv.playbackpilot4
+            adb shell am force-stop com.snaptvnow.tv.playbackpilot5
             adb install app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
-            adb shell am instrument -w -r -e class com.snaptvnow.tv.ExternalPlaybackTest com.snaptvnow.tv.playbackpilot4.test/androidx.test.runner.AndroidJUnitRunner | tee playback-test.log
-            grep -F 'OK (2 tests)' playback-test.log
+            adb shell am instrument -w -r -e class com.snaptvnow.tv.ExternalPlaybackTest com.snaptvnow.tv.playbackpilot5.test/androidx.test.runner.AndroidJUnitRunner | tee playback-test.log
+            grep -F 'OK (3 tests)' playback-test.log

@@ -133,6 +133,29 @@ public final class ExternalPlaybackTest {
         }
     }
 
+    @Test public void switchesSeparateVideoFilesAndKeepsPlayingAtTheSamePoint() {
+        Intent launch = new Intent(target, ExternalPlaybackActivity.class).setAction(Intent.ACTION_MAIN);
+        try (ActivityScenario<ExternalPlaybackActivity> scenario = ActivityScenario.launch(launch)) {
+            tap("Probar cambio de calidad");
+            awaitVideoHeight(scenario, 360);
+            scenario.onActivity(activity -> activity.playbackPlayer().seekTo(20_000));
+            awaitPlaybackAt(scenario, 20_000, 22_000);
+
+            tap("Calidad actual 360p");
+            await("Video de prueba");
+            tap("720p");
+            awaitVideoHeight(scenario, 720);
+            awaitPlaybackAt(scenario, 19_000, 24_000);
+            System.out.println("Switched from a separate 360p MP4 to a separate 720p MP4 at 00:20");
+
+            tap("Calidad actual 720p");
+            tap("360p");
+            awaitVideoHeight(scenario, 360);
+            awaitPlaybackAt(scenario, 19_000, 27_000);
+            System.out.println("Returned to the original 360p MP4 with playback still active");
+        }
+    }
+
     private ActivityScenario<ExternalPlaybackActivity> open(String file, String type) {
         Intent intent = new Intent(target, ExternalPlaybackActivity.class).setAction(Intent.ACTION_VIEW)
                 .setDataAndType(FileProvider.getUriForFile(target, target.getPackageName() + ".updates",

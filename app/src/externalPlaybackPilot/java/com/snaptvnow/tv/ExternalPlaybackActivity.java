@@ -7,6 +7,7 @@ import android.content.res.Configuration;
 import android.content.ClipData;
 import android.content.Intent;
 import android.graphics.Color;
+import android.text.InputType;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
@@ -16,6 +17,7 @@ import android.view.View;
 import android.view.WindowManager;
 import android.widget.Button;
 import android.widget.FrameLayout;
+import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 
@@ -46,6 +48,8 @@ import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.LinkedHashMap;
+import java.util.Map;
 import java.util.Locale;
 
 @UnstableApi
@@ -81,6 +85,17 @@ public final class ExternalPlaybackActivity extends Activity {
     private TextView status;
     private Button playButton;
     private Uri source;
+    private final Map<Uri, Integer> qualityLinks = new LinkedHashMap<>();
+    private Uri selectedLink;
+    private Uri previousLink;
+    private static final long QUALITY_SWITCH_TIMEOUT_MS = 12_000;
+    private final Runnable qualitySwitchTimeout = () -> {
+        if (previousLink != null) restoreLink();
+    };
+    private long linkPosition;
+    private long linkDuration;
+    private boolean linkPlaying;
+    private String readyNotice;
     private boolean approved;
     private long position;
 
@@ -98,6 +113,13 @@ public final class ExternalPlaybackActivity extends Activity {
         approved = source != null && ("content".equals(source.getScheme())
                 || (state != null && state.getBoolean(APPROVED)));
         if (state != null) {
+            if (state.getBoolean("qualityDemo")) {
+                source = Uri.parse("asset:///quality-360.mp4");
+                approved = true;
+                qualityLinks.put(source, 360);
+                qualityLinks.put(Uri.parse("asset:///quality-720.mp4"), 720);
+                if (state.getBoolean("qualityDemoHd")) selectedLink = Uri.parse("asset:///quality-720.mp4");
+            }
             position = state.getLong("position");
             speed = state.getFloat("speed", 1f);
             resumePlaying = state.getBoolean("playing", true);
@@ -108,6 +130,15 @@ public final class ExternalPlaybackActivity extends Activity {
             captionPosition = state.getInt("captionPosition");
             captionBackground = state.getBoolean("captionBackground", true);
             screenFit = state.getInt("screenFit", AspectRatioFrameLayout.RESIZE_MODE_FIT);
+            if (source != null && !state.getBoolean("qualityDemo")) {
+                ArrayList<String> savedLinks = state.getStringArrayList("qualityLinks");
+                int[] heights = state.getIntArray("qualityHeights");
+                if (savedLinks != null && heights != null && savedLinks.size() == heights.length) {
+                    for (int i = 0; i < heights.length; i++) qualityLinks.put(Uri.parse(savedLinks.get(i)), heights[i]);
+                    String active = state.getString("selectedQualityLink");
+                    if (active != null) selectedLink = Uri.parse(active);
+                }
+            }
             String uri = state.getString("subtitleUri");
             subtitleFile = uri == null ? null : Uri.parse(uri);
             subtitleMime = state.getString("subtitleMime");
@@ -127,7 +158,7 @@ public final class ExternalPlaybackActivity extends Activity {
         stage.addView(playerView, new FrameLayout.LayoutParams(-1, -1));
 
         controls = new ExternalPlaybackControls(this, playerView, this::showSubtitleMenu,
-                this::showSyncMenu, this::showScreenMenu, this::finish, this::reloadSelectedQuality);
+                this::showSyncMenu, this::showScreenMenu, this::finish, this::reloadSelectedQuality, this::showQuality, this::showAddQualityLink);
         FrameLayout.LayoutParams controlPosition = new FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM);
         stage.addView(controls, controlPosition);
 
@@ -145,6 +176,11 @@ public final class ExternalPlaybackActivity extends Activity {
         playButton = new Button(this);
         playButton.setText("Reproducir");
         playButton.setOnClickListener(view -> {
+            if (source == null) {
+                source = Uri.parse("asset:///quality-360.mp4");
+                qualityLinks.put(source, 360);
+                qualityLinks.put(Uri.parse("asset:///quality-720.mp4"), 720);
+            }
             approved = true;
             startPlayback();
         });
@@ -172,9 +208,10 @@ public final class ExternalPlaybackActivity extends Activity {
         applyCaptionStyle();
 
         if (source == null) {
-            showNotice(request != null && Intent.ACTION_MAIN.equals(request.getAction())
-                    ? "Desde tu app de video, elige Abrir con → SNAPTVNOW Prueba 4."
-                    : "No se recibió un video compatible.", false);
+            boolean launcher = request != null && Intent.ACTION_MAIN.equals(request.getAction());
+            showNotice(launcher ? "Desde tu app de video, elige Abrir con → SNAPTVNOW Prueba 5."
+                    : "No se recibió un video compatible.", launcher);
+            if (launcher) playButton.setText("Probar cambio de calidad");
         } else if (!approved) {
             showNotice("Abrir video externo en SNAPTVNOW", true);
             playButton.requestFocus();
@@ -190,6 +227,7 @@ public final class ExternalPlaybackActivity extends Activity {
         if (player != null || source == null) return;
         showNotice("Cargando video…", false);
         try {
+            Uri active = selectedLink == null ? source : selectedLink;
             timing = new ExternalPlaybackTiming(new AudioRenderersFactory(this, false));
             timing.setDelays(audioDelay, captionDelay);
             player = new ExoPlayer.Builder(this, timing)
@@ -201,15 +239,31 @@ public final class ExternalPlaybackActivity extends Activity {
             player.addListener(new Player.Listener() {
                 @Override public void onPlaybackStateChanged(int state) {
                     if (state == Player.STATE_READY) {
+                        if (previousLink != null && linkDuration > 0 && player.getDuration() > 0
+                                && Math.abs(player.getDuration() - linkDuration) > 2_500) {
+                            Player rejected = player;
+                            playerView.post(() -> {
+                                if (player == rejected && previousLink != null) restoreLink();
+                            });
+                            return;
+                        }
                         boolean opening = notice.isShown();
                         notice.setVisibility(View.GONE);
                         if (opening && !inPictureInPicture()) controls.showControls(isTelevision());
+                        previousLink = null;
+                        playerView.removeCallbacks(qualitySwitchTimeout);
+                        if (readyNotice != null) {
+                            android.widget.Toast.makeText(ExternalPlaybackActivity.this, readyNotice,
+                                    android.widget.Toast.LENGTH_SHORT).show();
+                            readyNotice = null;
+                        }
                     }
                 }
 
                 @Override public void onTimelineChanged(androidx.media3.common.Timeline timeline, int reason) {
                     Object manifest = player.getCurrentManifest();
-                    if (controls.selectedHlsQuality() == C.INDEX_UNSET && manifest instanceof HlsManifest hls) {
+                    if (selectedLink == null && controls.selectedHlsQuality() == C.INDEX_UNSET
+                            && manifest instanceof HlsManifest hls) {
                         originalPlaylist = hls.multivariantPlaylist;
                     }
                 }
@@ -231,13 +285,19 @@ public final class ExternalPlaybackActivity extends Activity {
                 }
 
                 @Override public void onPlayerError(PlaybackException error) {
+                    if (previousLink != null) {
+                        playerView.post(() -> {
+                            if (player != null && player.getPlayerError() == error) restoreLink();
+                        });
+                        return;
+                    }
                     controls.hideControls();
                     showNotice("SNAPTVNOW no pudo abrir el video (" + error.getErrorCodeName() + ").", false);
                 }
             });
 
-            MediaItem.Builder item = new MediaItem.Builder().setUri(source);
-            String type = getIntent().getType();
+            MediaItem.Builder item = new MediaItem.Builder().setUri(active);
+            String type = active.equals(source) ? getIntent().getType() : null;
             if (type != null && type.toLowerCase(Locale.ROOT).contains("mpegurl")) {
                 item.setMimeType(MimeTypes.APPLICATION_M3U8);
             }
@@ -246,13 +306,120 @@ public final class ExternalPlaybackActivity extends Activity {
                         .setId("local-subtitles").setLabel("Archivo elegido").setMimeType(subtitleMime)
                         .setSelectionFlags(C.SELECTION_FLAG_DEFAULT).build()));
             }
-            player.setMediaItem(applyHlsQuality(item.build()), position);
+            MediaItem media = item.build();
+            player.setMediaItem(selectedLink == null ? applyHlsQuality(media) : media, position);
             player.setPlayWhenReady(resumePlaying);
             player.prepare();
         } catch (RuntimeException rejectedSource) {
+            if (previousLink != null) {
+                restoreLink();
+                return;
+            }
             releasePlayer();
             showNotice("SNAPTVNOW no pudo abrir el video.", false);
         }
+    }
+
+    private void showQuality() {
+        if (qualityLinks.isEmpty()) {
+            controls.showTrackMenu(C.TRACK_TYPE_VIDEO);
+            return;
+        }
+        List<Uri> links = new ArrayList<>(qualityLinks.keySet());
+        Collections.sort(links, (left, right) -> Integer.compare(qualityLinks.get(left), qualityLinks.get(right)));
+        List<String> labels = new ArrayList<>();
+        Uri active = selectedLink == null ? source : selectedLink;
+        for (Uri link : links) labels.add(qualityLinks.get(link) + "p");
+        boolean demo = "asset".equals(source.getScheme());
+        if (!demo) labels.add("Añadir otro enlace");
+        controls.showMenu("Calidad de imagen", demo ? "Video de prueba" : "Versiones de este video",
+                labels.toArray(new String[0]), links.indexOf(active), choice -> {
+                    if (choice == links.size()) showAddQualityLink();
+                    else if (!links.get(choice).equals(active)) switchToLink(links.get(choice));
+                });
+    }
+
+    private void showAddQualityLink() {
+        if (player == null || !player.isCurrentMediaItemSeekable() || player.getVideoSize().height <= 0) return;
+        LinearLayout form = new LinearLayout(this);
+        form.setOrientation(LinearLayout.VERTICAL);
+        form.setPadding(dp(22), dp(8), dp(22), 0);
+        EditText url = new EditText(this);
+        url.setHint("Enlace HTTPS del mismo video");
+        url.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
+        url.setSingleLine(true);
+        form.addView(url);
+        EditText height = new EditText(this);
+        height.setHint("Resolución, por ejemplo 720");
+        height.setInputType(InputType.TYPE_CLASS_NUMBER);
+        height.setSingleLine(true);
+        form.addView(height);
+        AlertDialog dialog = new AlertDialog.Builder(this).setTitle("Añadir calidad")
+                .setMessage("Usa una versión del mismo video con la misma duración.")
+                .setView(form).setNegativeButton("Cancelar", null).setPositiveButton("Añadir", null).create();
+        controls.showDialog(dialog);
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(view -> {
+            Uri link = Uri.parse(url.getText().toString().trim()).normalizeScheme();
+            if (!"https".equals(link.getScheme()) || link.getHost() == null || link.getUserInfo() != null
+                    || link.getPath() == null || link.getPath().isEmpty()) {
+                url.setError("Escribe un enlace HTTPS válido");
+                return;
+            }
+            int lines;
+            try {
+                lines = Integer.parseInt(height.getText().toString());
+            } catch (NumberFormatException invalid) {
+                lines = 0;
+            }
+            if (lines < 144 || lines > 4320) {
+                height.setError("Escribe una resolución entre 144 y 4320");
+                return;
+            }
+            if (qualityLinks.containsKey(link) || source.equals(link)) {
+                url.setError("Este enlace ya está en la lista");
+                return;
+            }
+            if (qualityLinks.size() >= 8) {
+                url.setError("Esta sesión admite hasta ocho versiones");
+                return;
+            }
+            int current = player.getVideoSize().height;
+            if ((qualityLinks.isEmpty() && lines == current) || qualityLinks.containsValue(lines)) {
+                height.setError("Esa resolución ya está en la lista");
+                return;
+            }
+            if (qualityLinks.isEmpty()) qualityLinks.put(source, current);
+            qualityLinks.put(link, lines);
+            dialog.dismiss();
+            showQuality();
+        });
+    }
+
+    private void switchToLink(Uri link) {
+        if (player == null) return;
+        previousLink = selectedLink == null ? source : selectedLink;
+        long resumeAt = player.isCurrentMediaItemSeekable() ? player.getCurrentPosition() : C.TIME_UNSET;
+        linkPosition = resumeAt;
+        linkDuration = player.getDuration();
+        linkPlaying = player.getPlayWhenReady();
+        releasePlayer();
+        selectedLink = link.equals(source) ? null : link;
+        position = resumeAt;
+        if (playerView != null) playerView.postDelayed(qualitySwitchTimeout, QUALITY_SWITCH_TIMEOUT_MS);
+        startPlayback();
+    }
+
+    private void restoreLink() {
+        Uri fallback = previousLink;
+        if (fallback == null) return;
+        previousLink = null;
+        playerView.removeCallbacks(qualitySwitchTimeout);
+        releasePlayer();
+        selectedLink = fallback.equals(source) ? null : fallback;
+        position = linkPosition;
+        resumePlaying = linkPlaying;
+        readyNotice = "No se pudo abrir esa calidad. Se recuperó la anterior.";
+        startPlayback();
     }
 
     private void reloadSelectedQuality() {
@@ -520,6 +687,20 @@ public final class ExternalPlaybackActivity extends Activity {
     @Override protected void onSaveInstanceState(Bundle state) {
         super.onSaveInstanceState(state);
         state.putBoolean(APPROVED, approved);
+        boolean demo = source != null && "asset".equals(source.getScheme());
+        state.putBoolean("qualityDemo", demo);
+        state.putBoolean("qualityDemoHd", demo && selectedLink != null);
+        if (!demo && !qualityLinks.isEmpty()) {
+            ArrayList<String> links = new ArrayList<>();
+            int[] heights = new int[qualityLinks.size()];
+            for (Map.Entry<Uri, Integer> entry : qualityLinks.entrySet()) {
+                heights[links.size()] = entry.getValue();
+                links.add(entry.getKey().toString());
+            }
+            state.putStringArrayList("qualityLinks", links);
+            state.putIntArray("qualityHeights", heights);
+            if (selectedLink != null) state.putString("selectedQualityLink", selectedLink.toString());
+        }
         rememberPlayback();
         state.putLong("position", position);
         state.putBoolean("playing", resumePlaying);
@@ -539,7 +720,17 @@ public final class ExternalPlaybackActivity extends Activity {
 
     @Override protected void onStop() {
         super.onStop();
-        releasePlayer();
+        playerView.removeCallbacks(qualitySwitchTimeout);
+        if (previousLink != null) {
+            Uri fallback = previousLink;
+            previousLink = null;
+            releasePlayer();
+            selectedLink = fallback.equals(source) ? null : fallback;
+            position = linkPosition;
+            resumePlaying = linkPlaying;
+        } else {
+            releasePlayer();
+        }
     }
 
     Player playbackPlayer() {

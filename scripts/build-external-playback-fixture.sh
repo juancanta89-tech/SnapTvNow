@@ -32,3 +32,14 @@ cat > "$out/master.m3u8" <<'HLS'
 #EXT-X-STREAM-INF:BANDWIDTH=900000,CODECS="avc1.42c01e,mp4a.40.2",RESOLUTION=640x360
 360.m3u8
 HLS
+
+# Two standalone files with matching duration and content for the in-app pilot demo.
+demo="${2:-app/build/pilot-demo}"
+mkdir -p "$demo"
+for height in 360 720; do
+    width=$((height * 16 / 9))
+    ffmpeg -hide_banner -loglevel error -y -threads 2 \
+      -i "$out/pistas.mkv" -vf "scale=$width:$height" -map 0:v -map 0:a:0 \
+      -c:v libx264 -threads:v 2 -preset ultrafast -crf 30 -pix_fmt yuv420p -movflags +faststart \
+      -g 48 -sc_threshold 0 -c:a aac -b:a 64k "$demo/quality-$height.mp4"
+done

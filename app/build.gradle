@@ -23,9 +23,9 @@ android { namespace 'com.snaptvnow.tv'; compileSdk 36
  }
  buildTypes { release { signingConfig signingConfigs.production }; debug {
    if (externalPlaybackPilot) {
-    applicationIdSuffix '.playbackpilot4'
-    versionNameSuffix '-playback-pilot-4'
-    manifestPlaceholders.appLabel = 'SNAPTVNOW Prueba 4'
+    applicationIdSuffix '.playbackpilot5'
+    versionNameSuffix '-playback-pilot-5'
+    manifestPlaceholders.appLabel = 'SNAPTVNOW Prueba 5'
    } else if (!box) {
     applicationIdSuffix '.vpntrial3'
     versionNameSuffix '-vpn-test-3'
@@ -36,6 +36,7 @@ android { namespace 'com.snaptvnow.tv'; compileSdk 36
   if (box) throw new GradleException('External playback pilot requires a standard SNAPTVNOW build')
   sourceSets.debug.manifest.srcFile 'src/externalPlaybackPilot/AndroidManifest.xml'
   sourceSets.debug.java.srcDir 'src/externalPlaybackPilot/java'
+  sourceSets.debug.assets.srcDir layout.buildDirectory.dir('pilot-demo').get().asFile
   sourceSets.androidTest.java.srcDir 'src/externalPlaybackPilotAndroidTest/java'
   sourceSets.androidTest.assets.srcDir layout.buildDirectory.dir('pilot-fixture').get().asFile
  }

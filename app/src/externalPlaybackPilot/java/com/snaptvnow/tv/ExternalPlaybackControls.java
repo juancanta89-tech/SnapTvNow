@@ -39,6 +39,7 @@ final class ExternalPlaybackControls extends LinearLayout implements Player.List
     static final int SELECT_ACTION = -2;
     private final PlayerView video;
     private final Runnable rebufferVideo;
+    private final Runnable addQualityLink;
     private List<HlsMultivariantPlaylist.Variant> hlsVariants;
     private int hlsSelection = C.INDEX_UNSET;
     private final SeekBar progress;
@@ -60,10 +61,11 @@ final class ExternalPlaybackControls extends LinearLayout implements Player.List
     private Dialog openDialog;
 
     ExternalPlaybackControls(Context context, PlayerView video, Runnable subtitles,
-            Runnable sync, Runnable screen, Runnable close, Runnable rebufferVideo) {
+            Runnable sync, Runnable screen, Runnable close, Runnable rebufferVideo, Runnable videoQuality, Runnable addQualityLink) {
         super(context);
         this.video = video;
         this.rebufferVideo = rebufferVideo;
+        this.addQualityLink = addQualityLink;
         setOrientation(VERTICAL);
         setPadding(dp(8), dp(3), dp(8), dp(3));
         GradientDrawable panel = new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
@@ -114,7 +116,7 @@ final class ExternalPlaybackControls extends LinearLayout implements Player.List
         View divider = new View(context);
         divider.setBackgroundColor(0x705C7D84);
         row.addView(divider, new LayoutParams(dp(1), dp(22)));
-        quality = addButton(row, null, "Calidad", () -> showTrackMenu(C.TRACK_TYPE_VIDEO));
+        quality = addButton(row, null, "Calidad", videoQuality);
         addButton(row, "Audio", "Idioma del audio", () -> showTrackMenu(C.TRACK_TYPE_AUDIO));
         addButton(row, "CC", "Subtítulos", subtitles);
         addButton(row, "Más", "Más opciones", () -> showOptions(sync, screen, close));
@@ -320,8 +322,12 @@ final class ExternalPlaybackControls extends LinearLayout implements Player.List
             return;
         }
         if (type == C.TRACK_TYPE_VIDEO && tracks.size() == 1) {
+            boolean canAdd = player.isCurrentMediaItemSeekable() && player.getVideoSize().height > 0;
+            String current = trackLabel(tracks.get(0).format(), type, 1);
             showMenu(title, "Esta fuente entrega una sola calidad.",
-                    new String[]{trackLabel(tracks.get(0).format(), type, 1)}, 0, null);
+                    canAdd ? new String[]{current, "Añadir otro enlace"} : new String[]{current}, 0, index -> {
+                        if (index == 1) addQualityLink.run();
+                    });
             return;
         }
         List<String> names = new ArrayList<>();
@@ -422,6 +428,10 @@ final class ExternalPlaybackControls extends LinearLayout implements Player.List
 
     void showDialog(AlertDialog.Builder builder) {
         open(builder.create());
+    }
+
+    void showDialog(AlertDialog dialog) {
+        open(dialog);
     }
 
     private void open(Dialog dialog) {

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-package=com.snaptvnow.tv.playbackpilot4
+package=com.snaptvnow.tv.playbackpilot5
 component="$package/com.snaptvnow.tv.ExternalPlaybackActivity"
 adb install app/build/outputs/apk/debug/app-debug.apk
 
