@@ -11,6 +11,7 @@ import android.text.InputType;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.text.InputFilter;
 import android.view.Gravity;
 import android.view.KeyEvent;
 import android.view.View;
@@ -50,6 +51,8 @@ import java.util.Collections;
 import java.util.List;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.concurrent.Callable;
+import java.util.function.Consumer;
 import java.util.Locale;
 
 @UnstableApi
@@ -70,6 +73,11 @@ public final class ExternalPlaybackActivity extends Activity {
     private TrackSelectionParameters selectedTracks;
     private Uri subtitleFile;
     private String subtitleMime;
+    private String subtitleLanguage;
+    private String subtitleLabel;
+    private String subtitleTitle = "";
+    private int subtitleSeason;
+    private int subtitleEpisode;
     private boolean resumePlaying = true;
     private boolean enableImportedSubtitle;
     private float speed = 1f;
@@ -110,6 +118,13 @@ public final class ExternalPlaybackActivity extends Activity {
         } catch (RuntimeException malformedIntent) {
             source = null;
         }
+        if (request != null) try {
+            String title = request.getStringExtra(Intent.EXTRA_TITLE);
+            if (title == null) title = request.getStringExtra("title");
+            if (title != null && title.length() <= 120 && !title.contains("://")) subtitleTitle = title.trim();
+        } catch (RuntimeException malformedTitle) {
+            subtitleTitle = "";
+        }
         approved = source != null && ("content".equals(source.getScheme())
                 || (state != null && state.getBoolean(APPROVED)));
         if (state != null) {
@@ -142,6 +157,11 @@ public final class ExternalPlaybackActivity extends Activity {
             String uri = state.getString("subtitleUri");
             subtitleFile = uri == null ? null : Uri.parse(uri);
             subtitleMime = state.getString("subtitleMime");
+            subtitleLanguage = state.getString("subtitleLanguage");
+            subtitleLabel = state.getString("subtitleLabel");
+            subtitleTitle = state.getString("subtitleTitle", subtitleTitle);
+            subtitleSeason = state.getInt("subtitleSeason");
+            subtitleEpisode = state.getInt("subtitleEpisode");
             enableImportedSubtitle = state.getBoolean("enableImportedSubtitle");
             Bundle tracks = state.getBundle("tracks");
             if (tracks != null) selectedTracks = TrackSelectionParameters.fromBundle(tracks);
@@ -209,7 +229,7 @@ public final class ExternalPlaybackActivity extends Activity {
 
         if (source == null) {
             boolean launcher = request != null && Intent.ACTION_MAIN.equals(request.getAction());
-            showNotice(launcher ? "Desde tu app de video, elige Abrir con → SNAPTVNOW Prueba 5."
+            showNotice(launcher ? "Desde tu app de video, elige Abrir con → SNAPTVNOW Prueba 6."
                     : "No se recibió un video compatible.", launcher);
             if (launcher) playButton.setText("Probar cambio de calidad");
         } else if (!approved) {
@@ -303,7 +323,8 @@ public final class ExternalPlaybackActivity extends Activity {
             }
             if (subtitleFile != null) {
                 item.setSubtitleConfigurations(Collections.singletonList(new MediaItem.SubtitleConfiguration.Builder(subtitleFile)
-                        .setId("local-subtitles").setLabel("Archivo elegido").setMimeType(subtitleMime)
+                        .setId("local-subtitles").setLabel(subtitleLabel == null ? "Archivo elegido" : subtitleLabel)
+                        .setLanguage(subtitleLanguage).setMimeType(subtitleMime)
                         .setSelectionFlags(C.SELECTION_FLAG_DEFAULT).build()));
             }
             MediaItem media = item.build();
@@ -445,24 +466,133 @@ public final class ExternalPlaybackActivity extends Activity {
     }
 
     private void showSubtitleMenu() {
-        String[] items = {"Elegir pista o desactivar", "Abrir archivo SRT o VTT", "Ajustar sincronización",
-                "Tamaño", "Color", "Fondo", "Posición"};
+        String[] items = {"Elegir pista o desactivar", "Buscar en OpenSubtitles", "Abrir archivo SRT o VTT",
+                "Ajustar sincronización", "Tamaño", "Color", "Fondo", "Posición"};
         controls.showMenu("Subtítulos", null, items, ExternalPlaybackControls.SELECT_ACTION, choice -> {
             switch (choice) {
                 case 0: controls.showTrackMenu(C.TRACK_TYPE_TEXT); break;
-                case 1: pickSubtitleFile(); break;
-                case 2: showDelayMenu(false); break;
-                case 3: showCaptionOptions("Tamaño de subtítulos", new String[]{"Pequeño", "Mediano", "Grande"},
+                case 1: showSubtitleSearch(); break;
+                case 2: pickSubtitleFile(); break;
+                case 3: showDelayMenu(false); break;
+                case 4: showCaptionOptions("Tamaño de subtítulos", new String[]{"Pequeño", "Mediano", "Grande"},
                         captionSize, value -> captionSize = value); break;
-                case 4: showCaptionOptions("Color de subtítulos", new String[]{"Blanco", "Amarillo", "Turquesa"},
+                case 5: showCaptionOptions("Color de subtítulos", new String[]{"Blanco", "Amarillo", "Turquesa"},
                         captionColor, value -> captionColor = value); break;
-                case 5: showCaptionOptions("Fondo de subtítulos", new String[]{"Oscuro", "Transparente"},
+                case 6: showCaptionOptions("Fondo de subtítulos", new String[]{"Oscuro", "Transparente"},
                         captionBackground ? 0 : 1, value -> captionBackground = value == 0); break;
-                case 6: showCaptionOptions("Posición de subtítulos", new String[]{"Baja", "Media", "Alta"},
+                case 7: showCaptionOptions("Posición de subtítulos", new String[]{"Baja", "Media", "Alta"},
                         captionPosition, value -> captionPosition = value); break;
                 default: break;
             }
         });
+    }
+
+    private void showSubtitleSearch() {
+        LinearLayout form = new LinearLayout(this);
+        form.setOrientation(LinearLayout.VERTICAL);
+        form.setPadding(dp(22), dp(8), dp(22), 0);
+        EditText title = subtitleField("Título o código de IMDb", false);
+        title.setText(subtitleTitle);
+        form.addView(title);
+        LinearLayout numbers = new LinearLayout(this);
+        EditText season = subtitleField("Temporada", true);
+        EditText episode = subtitleField("Episodio", true);
+        if (subtitleEpisode > 0) {
+            season.setText(Integer.toString(subtitleSeason));
+            episode.setText(Integer.toString(subtitleEpisode));
+        }
+        numbers.addView(season, new LinearLayout.LayoutParams(0, -2, 1));
+        numbers.addView(episode, new LinearLayout.LayoutParams(0, -2, 1));
+        form.addView(numbers);
+        AlertDialog dialog = new AlertDialog.Builder(this).setTitle("Buscar en OpenSubtitles")
+                .setMessage("Para series, indica la temporada y el episodio.").setView(form)
+                .setNegativeButton("Cancelar", null).setPositiveButton("Buscar", null).create();
+        controls.showDialog(dialog);
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(view -> {
+            String name = title.getText().toString().trim();
+            if (name.length() < 2 || name.contains("://")) {
+                title.setError("Escribe un título o un código de IMDb");
+                return;
+            }
+            String seasonInput = season.getText().toString();
+            String episodeInput = episode.getText().toString();
+            boolean series = !seasonInput.isEmpty() || !episodeInput.isEmpty();
+            if (series && (seasonInput.isEmpty() || episodeInput.isEmpty() || Integer.parseInt(episodeInput) == 0)) {
+                episode.setError("Indica la temporada y un episodio mayor que 0");
+                return;
+            }
+            subtitleTitle = name;
+            subtitleSeason = series ? Integer.parseInt(seasonInput) : 0;
+            subtitleEpisode = series ? Integer.parseInt(episodeInput) : 0;
+            dialog.dismiss();
+            findSubtitleTitle(name, subtitleSeason, subtitleEpisode);
+        });
+    }
+
+    private EditText subtitleField(String hint, boolean number) {
+        EditText field = new EditText(this);
+        field.setHint(hint);
+        field.setSingleLine(true);
+        field.setInputType(number ? InputType.TYPE_CLASS_NUMBER : InputType.TYPE_CLASS_TEXT);
+        field.setFilters(new InputFilter[]{new InputFilter.LengthFilter(number ? 4 : 120)});
+        return field;
+    }
+
+    private void findSubtitleTitle(String name, int season, int episode) {
+        runSubtitleRequest("Buscando el título…", () -> OnlineSubtitleCatalog.findTitles(name, episode > 0), titles -> {
+            if (titles.isEmpty()) {
+                showSubtitleMessage("No aparecen títulos con ese nombre. Puedes usar el código de IMDb.");
+            } else if (titles.size() == 1) {
+                findSubtitleTracks(titles.get(0), season, episode);
+            } else {
+                String[] rows = new String[titles.size()];
+                for (int i = 0; i < rows.length; i++) rows[i] = titles.get(i).label();
+                controls.showMenu("Elige el título", null, rows, ExternalPlaybackControls.SELECT_ACTION,
+                        choice -> findSubtitleTracks(titles.get(choice), season, episode));
+            }
+        });
+    }
+
+    private void findSubtitleTracks(OnlineSubtitleCatalog.Title title, int season, int episode) {
+        runSubtitleRequest("Buscando subtítulos…", () -> OnlineSubtitleCatalog.findTracks(title.id(), season, episode), tracks -> {
+            if (tracks.isEmpty()) {
+                showSubtitleMessage("OpenSubtitles no devolvió pistas para este título o episodio.");
+                return;
+            }
+            String[] rows = new String[tracks.size()];
+            for (int i = 0; i < rows.length; i++) rows[i] = tracks.get(i).label();
+            controls.showMenu("OpenSubtitles", title.label(), rows, ExternalPlaybackControls.SELECT_ACTION, choice ->
+                    runSubtitleRequest("Cargando subtítulo…", () -> OnlineSubtitleCatalog.fetchTrack(tracks.get(choice), getCacheDir()),
+                            track -> installSubtitle(track.uri(), track.mime(), track.language(), track.label())));
+        });
+    }
+
+    private <T> void runSubtitleRequest(String message, Callable<T> action, Consumer<T> loaded) {
+        AlertDialog progress = new AlertDialog.Builder(this).setTitle("OpenSubtitles").setMessage(message)
+                .setNegativeButton("Cancelar", null).create();
+        controls.showDialog(progress);
+        Thread worker = new Thread(() -> {
+            try {
+                T result = action.call();
+                runOnUiThread(() -> {
+                    if (isFinishing() || !progress.isShowing()) return;
+                    progress.dismiss();
+                    loaded.accept(result);
+                });
+            } catch (Exception failure) {
+                runOnUiThread(() -> {
+                    if (isFinishing() || !progress.isShowing()) return;
+                    progress.dismiss();
+                    showSubtitleMessage("No se pudo completar la consulta a OpenSubtitles. Intenta de nuevo.");
+                });
+            }
+        }, "SubtitleSearch");
+        progress.setOnCancelListener(ignored -> worker.interrupt());
+        worker.start();
+    }
+
+    private void showSubtitleMessage(String message) {
+        controls.showMenu("Subtítulos", message, new String[0], C.INDEX_UNSET, null);
     }
 
     private void showCaptionOptions(String label, String[] options, int selected, CaptionSetting change) {
@@ -589,11 +719,22 @@ public final class ExternalPlaybackActivity extends Activity {
                     .setPositiveButton("Cerrar", null));
             return;
         }
+        installSubtitle(uri, mime, null, null);
+    }
+
+    void installSubtitle(Uri uri, String mime, String language, String label) {
+        Uri oldSubtitle = subtitleFile;
         subtitleFile = uri;
         subtitleMime = mime;
+        subtitleLanguage = language;
+        subtitleLabel = label;
         enableImportedSubtitle = true;
         boolean wasActive = player != null;
         releasePlayer();
+        if (oldSubtitle != null && "file".equals(oldSubtitle.getScheme()) && oldSubtitle.getPath() != null) {
+            File old = new File(oldSubtitle.getPath());
+            if (getCacheDir().equals(old.getParentFile()) && !oldSubtitle.equals(uri)) old.delete();
+        }
         if (wasActive) startPlayback();
     }
 
@@ -714,6 +855,11 @@ public final class ExternalPlaybackActivity extends Activity {
         state.putInt("screenFit", screenFit);
         if (subtitleFile != null) state.putString("subtitleUri", subtitleFile.toString());
         state.putString("subtitleMime", subtitleMime);
+        state.putString("subtitleLanguage", subtitleLanguage);
+        state.putString("subtitleLabel", subtitleLabel);
+        state.putString("subtitleTitle", subtitleTitle);
+        state.putInt("subtitleSeason", subtitleSeason);
+        state.putInt("subtitleEpisode", subtitleEpisode);
         state.putBoolean("enableImportedSubtitle", enableImportedSubtitle);
         if (selectedTracks != null) state.putBundle("tracks", selectedTracks.toBundle());
     }

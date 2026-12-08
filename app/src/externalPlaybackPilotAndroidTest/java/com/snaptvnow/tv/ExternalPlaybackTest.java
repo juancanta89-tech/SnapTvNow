@@ -14,6 +14,7 @@ import android.view.accessibility.AccessibilityNodeInfo;
 import androidx.core.content.FileProvider;
 import androidx.media3.common.C;
 import androidx.media3.common.Player;
+import androidx.media3.common.MimeTypes;
 import androidx.media3.common.Tracks;
 import androidx.test.core.app.ActivityScenario;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
@@ -102,6 +103,8 @@ public final class ExternalPlaybackTest {
             tap("Calidad actual");
             await("Calidad de imagen");
             await("Automático");
+            scenario.onActivity(activity -> assertTrue("Default quality is adaptive",
+                    activity.playbackPlayer().getTrackSelectionParameters().overrides.isEmpty()));
             await("360p");
             tap("360p");
             await("Reproducir");
@@ -153,6 +156,46 @@ public final class ExternalPlaybackTest {
             awaitVideoHeight(scenario, 360);
             awaitPlaybackAt(scenario, 19_000, 27_000);
             System.out.println("Returned to the original 360p MP4 with playback still active");
+        }
+    }
+
+    @Test public void importsSpanishSubtitlesWithoutLosingPlaybackPosition() throws Exception {
+        org.json.JSONObject response = new org.json.JSONObject("{\"subtitles\":["
+                + "{\"url\":\"https://example.invalid/english.srt\",\"lang\":\"eng\"},"
+                + "{\"url\":\"https://example.invalid/spanish.vtt\",\"lang\":\"spa\"},"
+                + "{\"url\":\"http://example.invalid/unsafe.srt\",\"lang\":\"spa\"}]}");
+        java.util.List<OnlineSubtitleCatalog.Track> rows = OnlineSubtitleCatalog.readTracks(response);
+        assertTrue("Use HTTPS and show Spanish first", rows.size() == 2 && rows.get(0).language().equals("es"));
+        File subtitle = new File(fixture, "online-spanish.vtt");
+        java.nio.file.Files.write(subtitle.toPath(), ("WEBVTT\n\n00:00:09.000 --> 00:00:29.000\n"
+                + "Subtítulo externo comprobado\n").getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        try (ActivityScenario<ExternalPlaybackActivity> scenario = open("master.m3u8", "application/vnd.apple.mpegurl")) {
+            await("Pausar");
+            tap("Subtítulos");
+            tap("Elegir pista o desactivar");
+            await("El video recibido no trae pistas.");
+            tap("Cerrar");
+            tap("Subtítulos");
+            tap("Buscar en OpenSubtitles");
+            await("Buscar en OpenSubtitles");
+            tap("Cancelar");
+            scenario.onActivity(activity -> activity.playbackPlayer().seekTo(12_000));
+            awaitPlaybackAt(scenario, 12_000, 14_000);
+            scenario.onActivity(activity -> activity.installSubtitle(android.net.Uri.fromFile(subtitle),
+                    MimeTypes.TEXT_VTT, "es", "Español · OpenSubtitles"));
+            awaitPlaybackAt(scenario, 11_000, 17_000);
+            awaitSpanishTrack(scenario, C.TRACK_TYPE_TEXT);
+            long deadline = SystemClock.uptimeMillis() + 5_000;
+            boolean[] visible = {false};
+            while (!visible[0] && SystemClock.uptimeMillis() < deadline) {
+                scenario.onActivity(activity -> {
+                    for (androidx.media3.common.text.Cue cue : activity.playbackPlayer().getCurrentCues().cues) {
+                        if (cue.text != null && "Subtítulo externo comprobado".contentEquals(cue.text)) visible[0] = true;
+                    }
+                });
+                if (!visible[0]) SystemClock.sleep(100);
+            }
+            assertTrue("The imported caption is rendered", visible[0]);
         }
     }
 

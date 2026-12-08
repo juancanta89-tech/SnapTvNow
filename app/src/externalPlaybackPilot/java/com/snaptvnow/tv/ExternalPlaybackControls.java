@@ -317,7 +317,7 @@ final class ExternalPlaybackControls extends LinearLayout implements Player.List
             default -> "Pistas de subtítulos";
         };
         if (tracks.isEmpty()) {
-            showMenu(title, type == C.TRACK_TYPE_TEXT ? "El video no incluye pistas de subtítulos."
+            showMenu(title, type == C.TRACK_TYPE_TEXT ? "El video recibido no trae pistas. Puedes buscar en OpenSubtitles desde CC."
                             : "La fuente aún no ofrece una pista compatible.", new String[0], -1, null);
             return;
         }
