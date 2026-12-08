@@ -6,6 +6,7 @@ def productionSigning = [
   alias: System.getenv('SNAPTVNOW_KEY_ALIAS'),
   keyPassword: System.getenv('SNAPTVNOW_KEY_PASSWORD')
 ]
+def externalPlaybackPilot = System.getenv('SNAPTVNOW_EXTERNAL_PLAYBACK_PILOT') == '1'
 def boxFile = System.getenv('BOXPANEL_BUILD_FILE')
 def box = boxFile ? new groovy.json.JsonSlurper().parse(file(boxFile)) : null
 if (box && (!(box.appId ==~ /[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}/) || box.packageName != 'com.snaptvnow.box.a' + box.appId.replace('-', '') || !(box.versionCode instanceof Number) || box.versionCode < 1 || box.versionCode > 2100000000 || !(box.design in ['classic','cinema','compact','aura','panorama','stadium','noir','horizon']))) throw new GradleException('Invalid BoxPanel build identity')
@@ -20,7 +21,22 @@ android { namespace 'com.snaptvnow.tv'; compileSdk 36
    keyPassword productionSigning.keyPassword ?: ''
   }
  }
- buildTypes { release { signingConfig signingConfigs.production }; debug { if (!box) { applicationIdSuffix '.vpntrial3'; versionNameSuffix '-vpn-test-3'; manifestPlaceholders.appLabel = 'SNAPTVNOW VPN Prueba 3' } } }
+ buildTypes { release { signingConfig signingConfigs.production }; debug {
+   if (externalPlaybackPilot) {
+    applicationIdSuffix '.playbackpilot'
+    versionNameSuffix '-playback-pilot'
+    manifestPlaceholders.appLabel = 'SNAPTVNOW Prueba'
+   } else if (!box) {
+    applicationIdSuffix '.vpntrial3'
+    versionNameSuffix '-vpn-test-3'
+    manifestPlaceholders.appLabel = 'SNAPTVNOW VPN Prueba 3'
+   }
+  } }
+ if (externalPlaybackPilot) {
+  if (box) throw new GradleException('External playback pilot requires a standard SNAPTVNOW build')
+  sourceSets.debug.manifest.srcFile 'src/externalPlaybackPilot/AndroidManifest.xml'
+  sourceSets.debug.java.srcDir 'src/externalPlaybackPilot/java'
+ }
  if (box) {
   sourceSets.main.assets.srcDir file('build/generated/boxpanel/assets')
   // BoxPanel receives DNS at runtime; retain its existing policy independently of SNAPTVNOW.

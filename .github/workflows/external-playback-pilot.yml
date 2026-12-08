@@ -1,0 +1,83 @@
+name: SNAPTVNOW external playback pilot
+on:
+  push:
+    branches: [codex/external-playback-pilot-20261208]
+permissions:
+  contents: read
+jobs:
+  pilot:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      SNAPTVNOW_EXTERNAL_PLAYBACK_PILOT: '1'
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify scoped HTTP policy and BoxPanel isolation
+        run: python3 scripts/test-network-security-config.py
+      - uses: actions/checkout@v4
+        with:
+          repository: mysteriumnetwork/openvpn_dart
+          ref: e0b86e5c4f0c05a9fc3aa1ca9311275663657b68
+          path: vendor/openvpn-engine
+      - name: Verify OpenVPN engine
+        run: echo '3540c8579b0056baac517cb6c930d9d9fb19cbbdf6216e4353fce5513aee50f6  vendor/openvpn-engine/android/localmaven/network/mysterium/openvpn/icsopenvpn/0.7.55-myst/icsopenvpn-0.7.55-myst.aar' | shasum -a 256 -c -
+      - uses: actions/checkout@v4
+        with:
+          repository: androidx/media
+          ref: 8c6678b657ede1e7883fc164ef73ed483c7796c3
+          path: vendor/media
+          sparse-checkout: libraries/decoder_ffmpeg
+      - uses: actions/checkout@v4
+        with:
+          repository: FFmpeg/FFmpeg
+          ref: 34277e12e80031c7f89494ba543684bc1dd0be8f
+          path: vendor/media/libraries/decoder_ffmpeg/src/main/jni/ffmpeg
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@v4
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.13'
+      - name: Install Android platform
+        run: sdkmanager --install 'platforms;android-36' 'build-tools;35.0.0' 'ndk;26.1.10909125' 'cmake;3.22.1'
+      - name: Restore verified native audio build
+        id: native_audio
+        uses: actions/cache@v4
+        with:
+          path: |
+            vendor/media/libraries/decoder_ffmpeg/src/main/jni/ffmpeg/android-libs
+            vendor/media/libraries/decoder_ffmpeg/src/main/jni/ffmpeg/libavutil/avconfig.h
+            vendor/media/libraries/decoder_ffmpeg/src/main/jni/ffmpeg/libavutil/ffversion.h
+          key: snaptv-audio-1.11.1-6.1.4-ndk26b-v1-${{ runner.os }}
+      - name: Build pinned MP2, AAC and Dolby audio decoders
+        run: bash scripts/build-native-audio.sh
+      - name: Cache the successfully built native audio libraries
+        if: steps.native_audio.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            vendor/media/libraries/decoder_ffmpeg/src/main/jni/ffmpeg/android-libs
+            vendor/media/libraries/decoder_ffmpeg/src/main/jni/ffmpeg/libavutil/avconfig.h
+            vendor/media/libraries/decoder_ffmpeg/src/main/jni/ffmpeg/libavutil/ffversion.h
+          key: snaptv-audio-1.11.1-6.1.4-ndk26b-v1-${{ runner.os }}
+      - name: Test VOD playback and build test APK
+        run: gradle :app:assembleDebug --no-daemon
+      - name: Verify and encrypt the test APK
+        run: |
+          apk=app/build/outputs/apk/debug/app-debug.apk
+          build_tools="$ANDROID_HOME/build-tools/35.0.0"
+          "$build_tools/apksigner" verify "$apk"
+          "$build_tools/aapt" dump badging "$apk" > package.txt
+          grep -F "name='com.snaptvnow.tv.playbackpilot'" package.txt
+          grep -F "application-label:'SNAPTVNOW Prueba'" package.txt
+          grep -F "launchable-activity: name='com.snaptvnow.tv.ExternalPlaybackActivity'" package.txt
+          openssl cms -encrypt -binary -aes-256-gcm -outform DER -in "$apk" -out SNAPTVNOW-Prueba.apk.cms .github/external-playback-pilot-cert.pem
+      - name: Upload encrypted test APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: SNAPTVNOW-external-playback-pilot-encrypted
+          path: SNAPTVNOW-Prueba.apk.cms
+          if-no-files-found: error
+          retention-days: 1
