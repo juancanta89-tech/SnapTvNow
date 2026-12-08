@@ -7,6 +7,15 @@ def productionSigning = [
   keyPassword: System.getenv('SNAPTVNOW_KEY_PASSWORD')
 ]
 def externalPlaybackPilot = System.getenv('SNAPTVNOW_EXTERNAL_PLAYBACK_PILOT') == '1'
+def pilotFrameworkDirectory = layout.buildDirectory.dir('pilot-android-framework')
+if (externalPlaybackPilot) {
+ configurations.create('pilotAndroid14Framework') { transitive = false }
+ configurations.create('pilotAndroid15Framework') { transitive = false }
+ tasks.register('resolvePilotAndroidFramework', Sync) {
+  from configurations.pilotAndroid14Framework, configurations.pilotAndroid15Framework
+  into pilotFrameworkDirectory
+ }
+}
 def boxFile = System.getenv('BOXPANEL_BUILD_FILE')
 def box = boxFile ? new groovy.json.JsonSlurper().parse(file(boxFile)) : null
 if (box && (!(box.appId ==~ /[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}/) || box.packageName != 'com.snaptvnow.box.a' + box.appId.replace('-', '') || !(box.versionCode instanceof Number) || box.versionCode < 1 || box.versionCode > 2100000000 || !(box.design in ['classic','cinema','compact','aura','panorama','stadium','noir','horizon']))) throw new GradleException('Invalid BoxPanel build identity')
@@ -50,10 +59,20 @@ android { namespace 'com.snaptvnow.tv'; compileSdk 36
  compileOptions { sourceCompatibility JavaVersion.VERSION_17; targetCompatibility JavaVersion.VERSION_17 }
  testOptions {
   unitTests.includeAndroidResources = true
-  unitTests.all { systemProperty "robolectric.dependency.repo.url", "https://repo.maven.apache.org/maven2" }
+  unitTests.all {
+   systemProperty "robolectric.dependency.repo.url", "https://repo.maven.apache.org/maven2"
+   if (externalPlaybackPilot) {
+    dependsOn tasks.named('resolvePilotAndroidFramework')
+    systemProperty 'robolectric.dependency.dir', pilotFrameworkDirectory.get().asFile.absolutePath
+   }
+  }
  }
 }
 dependencies {
+ if (externalPlaybackPilot) {
+  pilotAndroid14Framework 'org.robolectric:android-all-instrumented:14-robolectric-10818077-i7'
+  pilotAndroid15Framework 'org.robolectric:android-all-instrumented:15-robolectric-12650502-i7'
+ }
  implementation project(':audio-decoder')
  implementation 'androidx.core:core:1.15.0'
  implementation 'network.mysterium.openvpn:icsopenvpn:0.7.55-myst'

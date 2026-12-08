@@ -37,5 +37,4 @@ if is_listed "${view[@]}" -d https://example.invalid/index.html; then
 fi
 
 adb shell am start -W -n "$component" -a android.intent.action.VIEW -d https://example.invalid/test.mp4 -t video/mp4
-adb shell uiautomator dump /sdcard/snaptvnow-pilot.xml
-adb shell cat /sdcard/snaptvnow-pilot.xml | grep -F 'Abrir video externo en SNAPTVNOW'
+adb shell dumpsys activity activities | grep -E '(mResumedActivity|topResumedActivity)' | grep -F "$component"
