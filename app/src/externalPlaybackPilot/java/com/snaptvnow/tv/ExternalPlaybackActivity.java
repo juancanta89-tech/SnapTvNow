@@ -310,7 +310,8 @@ public final class ExternalPlaybackActivity extends Activity {
                     for (Tracks.Group group : tracks.getGroups()) {
                         if (group.getType() != C.TRACK_TYPE_TEXT) continue;
                         for (int index = 0; index < group.length; index++) {
-                            if (group.isTrackSupported(index) && "local-subtitles".equals(group.getTrackFormat(index).id)) {
+                            if (group.isTrackSupported(index)
+                                    && "local-subtitles".equals(sourceTrackId(group.getTrackFormat(index).id))) {
                                 enableImportedSubtitle = false;
                                 selection.setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
                                         .setOverrideForType(new TrackSelectionOverride(group.getMediaTrackGroup(), index));
@@ -377,12 +378,17 @@ public final class ExternalPlaybackActivity extends Activity {
 
     private boolean sameTrack(Format left, Format right) {
         if (left.equals(right)) return true;
-        return Objects.equals(left.id, right.id)
+        return Objects.equals(sourceTrackId(left.id), sourceTrackId(right.id))
                 && Objects.equals(left.language, right.language)
                 && Objects.equals(left.label, right.label)
                 && Objects.equals(left.sampleMimeType, right.sampleMimeType)
                 && left.roleFlags == right.roleFlags
                 && left.channelCount == right.channelCount;
+    }
+
+    private String sourceTrackId(String id) {
+        if (id == null) return "";
+        return id.replaceFirst("^[0-9]+:", "");
     }
 
     private void showQuality() {
