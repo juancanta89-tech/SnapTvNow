@@ -4,7 +4,7 @@
         <activity
             android:name=".ExternalPlaybackActivity"
             android:exported="true"
-            android:label="SNAPTVNOW Prueba">
+            android:label="SNAPTVNOW Prueba 2">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
@@ -13,21 +13,61 @@
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
                 <data android:scheme="content" />
+                <data android:scheme="file" />
+                <data android:scheme="http" />
                 <data android:scheme="https" />
                 <data android:mimeType="video/*" />
+                <data android:mimeType="application/octet-stream" />
+                <data android:mimeType="application/mp4" />
+                <data android:mimeType="application/x-extension-mp4" />
+                <data android:mimeType="application/x-matroska" />
                 <data android:mimeType="application/vnd.apple.mpegurl" />
                 <data android:mimeType="application/x-mpegurl" />
+                <data android:mimeType="application/x-mpegURL" />
+                <data android:mimeType="audio/mpegurl" />
+                <data android:mimeType="audio/x-mpegurl" />
             </intent-filter>
             <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
                 <action android:name="android.intent.action.SEND" />
                 <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
                 <data android:mimeType="video/*" />
+                <data android:mimeType="application/octet-stream" />
+                <data android:mimeType="application/mp4" />
+                <data android:mimeType="application/x-matroska" />
+                <data android:mimeType="application/vnd.apple.mpegurl" />
+                <data android:mimeType="application/x-mpegurl" />
+                <data android:mimeType="application/x-mpegURL" />
             </intent-filter>
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
-                <data android:mimeType="video/*" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="content" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="file" />
+                <data android:scheme="http" />
+                <data android:scheme="https" />
+                <data android:host="*" />
+                <data android:pathPattern=".*\\.mp4" />
+                <data android:pathSuffix=".mp4" />
+                <data android:pathPattern=".*\\.mkv" />
+                <data android:pathSuffix=".mkv" />
+                <data android:pathPattern=".*\\.m3u8" />
+                <data android:pathSuffix=".m3u8" />
+                <data android:pathPattern=".*\\.webm" />
+                <data android:pathSuffix=".webm" />
+                <data android:pathPattern=".*\\.mov" />
+                <data android:pathSuffix=".mov" />
+                <data android:pathPattern=".*\\.ts" />
+                <data android:pathSuffix=".ts" />
             </intent-filter>
         </activity>
     </application>

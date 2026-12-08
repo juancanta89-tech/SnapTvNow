@@ -23,6 +23,10 @@ import androidx.media3.common.util.UnstableApi;
 import androidx.media3.exoplayer.ExoPlayer;
 import androidx.media3.ui.PlayerView;
 
+import java.io.File;
+import java.io.IOException;
+import java.util.Locale;
+
 @UnstableApi
 public final class ExternalPlaybackActivity extends Activity {
     private static final String APPROVED = "approved";
@@ -117,8 +121,7 @@ public final class ExternalPlaybackActivity extends Activity {
 
             MediaItem.Builder item = new MediaItem.Builder().setUri(source);
             String type = getIntent().getType();
-            if ("application/vnd.apple.mpegurl".equalsIgnoreCase(type)
-                    || "application/x-mpegurl".equalsIgnoreCase(type)) {
+            if (type != null && type.toLowerCase(Locale.ROOT).contains("mpegurl")) {
                 item.setMimeType(MimeTypes.APPLICATION_M3U8);
             }
             player.setMediaItem(item.build(), position);
@@ -136,7 +139,7 @@ public final class ExternalPlaybackActivity extends Activity {
         notice.setVisibility(View.VISIBLE);
     }
 
-    private static Uri videoUri(Intent request) {
+    private Uri videoUri(Intent request) {
         if (request == null) return null;
         boolean sharing = Intent.ACTION_SEND.equals(request.getAction());
         if (!sharing && !Intent.ACTION_VIEW.equals(request.getAction())) return null;
@@ -150,8 +153,26 @@ public final class ExternalPlaybackActivity extends Activity {
         if (uri == null) return null;
         uri = uri.normalizeScheme();
         if ("content".equals(uri.getScheme()) && uri.getAuthority() != null) return uri;
-        if ("https".equals(uri.getScheme()) && uri.getHost() != null && uri.getUserInfo() == null) return uri;
+        if (("http".equals(uri.getScheme()) || "https".equals(uri.getScheme()))
+                && uri.getHost() != null && uri.getUserInfo() == null) return uri;
+        if ("file".equals(uri.getScheme()) && uri.getAuthority() == null && uri.getPath() != null) {
+            return readableSharedFile(uri.getPath());
+        }
         return null;
+    }
+
+    private Uri readableSharedFile(String path) {
+        try {
+            File file = new File(path).getCanonicalFile();
+            String actualPath = file.getPath();
+            File privateDirectory = new File(getApplicationInfo().dataDir).getCanonicalFile();
+            if (actualPath.startsWith(privateDirectory.getPath() + File.separator)) return null;
+            File externalDirectory = android.os.Environment.getExternalStorageDirectory().getCanonicalFile();
+            if (!actualPath.startsWith(externalDirectory.getPath() + File.separator)) return null;
+            return file.isFile() && file.canRead() ? Uri.fromFile(file) : null;
+        } catch (IOException inaccessible) {
+            return null;
+        }
     }
 
     @SuppressWarnings("deprecation")

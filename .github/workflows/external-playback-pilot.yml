@@ -1,7 +1,7 @@
-name: SNAPTVNOW external playback pilot
+name: SNAPTVNOW external playback pilot 2
 on:
   push:
-    branches: [codex/external-playback-pilot-20261208]
+    branches: [codex/external-playback-pilot-20261208-v2]
 permissions:
   contents: read
 jobs:
@@ -62,22 +62,38 @@ jobs:
             vendor/media/libraries/decoder_ffmpeg/src/main/jni/ffmpeg/libavutil/avconfig.h
             vendor/media/libraries/decoder_ffmpeg/src/main/jni/ffmpeg/libavutil/ffversion.h
           key: snaptv-audio-1.11.1-6.1.4-ndk26b-v1-${{ runner.os }}
-      - name: Test VOD playback and build test APK
+      - name: Build isolated test APK
         run: gradle :app:assembleDebug --no-daemon
+      - name: Enable Android emulator acceleration
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Verify Android resolves the installed APK for external video
+        timeout-minutes: 12
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          arch: x86_64
+          target: google_apis
+          emulator-boot-timeout: 360
+          disable-animations: true
+          emulator-options: -no-window -noaudio -no-boot-anim -gpu swiftshader_indirect -camera-back none
+          script: bash scripts/test-external-playback-pilot.sh
       - name: Verify and encrypt the test APK
         run: |
           apk=app/build/outputs/apk/debug/app-debug.apk
           build_tools="$ANDROID_HOME/build-tools/35.0.0"
           "$build_tools/apksigner" verify "$apk"
           "$build_tools/aapt" dump badging "$apk" > package.txt
-          grep -F "name='com.snaptvnow.tv.playbackpilot'" package.txt
-          grep -F "application-label:'SNAPTVNOW Prueba'" package.txt
+          grep -F "name='com.snaptvnow.tv.playbackpilot2'" package.txt
+          grep -F "application-label:'SNAPTVNOW Prueba 2'" package.txt
           grep -F "launchable-activity: name='com.snaptvnow.tv.ExternalPlaybackActivity'" package.txt
           openssl cms -encrypt -binary -aes-256-gcm -outform DER -in "$apk" -out SNAPTVNOW-Prueba.apk.cms .github/external-playback-pilot-cert.pem
       - name: Upload encrypted test APK
         uses: actions/upload-artifact@v4
         with:
-          name: SNAPTVNOW-external-playback-pilot-encrypted
+          name: SNAPTVNOW-external-playback-pilot-v2-encrypted
           path: SNAPTVNOW-Prueba.apk.cms
           if-no-files-found: error
           retention-days: 1
