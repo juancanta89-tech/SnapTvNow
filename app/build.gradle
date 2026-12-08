@@ -36,6 +36,7 @@ android { namespace 'com.snaptvnow.tv'; compileSdk 36
   if (box) throw new GradleException('External playback pilot requires a standard SNAPTVNOW build')
   sourceSets.debug.manifest.srcFile 'src/externalPlaybackPilot/AndroidManifest.xml'
   sourceSets.debug.java.srcDir 'src/externalPlaybackPilot/java'
+  sourceSets.testDebug.java.srcDir 'src/externalPlaybackPilotTest/java'
  }
  if (box) {
   sourceSets.main.assets.srcDir file('build/generated/boxpanel/assets')
