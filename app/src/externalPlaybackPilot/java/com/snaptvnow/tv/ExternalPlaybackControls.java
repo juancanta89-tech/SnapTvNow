@@ -321,7 +321,9 @@ final class ExternalPlaybackControls extends LinearLayout implements Player.List
                             TrackChoice track = tracks.get(which - 1);
                             choice.setOverrideForType(new TrackSelectionOverride(track.group.getMediaTrackGroup(), track.index));
                         }
+                        long position = player.getCurrentPosition();
                         player.setTrackSelectionParameters(choice.build());
+                        if (type == C.TRACK_TYPE_VIDEO && canSeek()) player.seekTo(position);
                     }
                     dialog.dismiss();
                 }).setNegativeButton("Cerrar", null));

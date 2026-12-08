@@ -96,12 +96,12 @@ public final class ExternalPlaybackTest {
             await("360p");
             tap("360p");
             tap("Reproducir");
-            await("Calidad actual 360p");
+            awaitVideoHeight(scenario, 360);
             tap("Pausar");
             tap("Calidad actual");
             tap("180p");
             tap("Reproducir");
-            await("Calidad actual 180p");
+            awaitVideoHeight(scenario, 180);
         }
     }
 
@@ -110,6 +110,27 @@ public final class ExternalPlaybackTest {
                 .setDataAndType(FileProvider.getUriForFile(target, target.getPackageName() + ".updates",
                         new File(fixture, file)), type).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
         return ActivityScenario.launch(intent);
+    }
+
+    private void awaitVideoHeight(ActivityScenario<ExternalPlaybackActivity> scenario, int expected) {
+        long deadline = SystemClock.uptimeMillis() + 12_000;
+        int[] rendered = {0};
+        int[] chosen = {0};
+        while (SystemClock.uptimeMillis() < deadline) {
+            scenario.onActivity(activity -> {
+                Player player = activity.playbackPlayer();
+                rendered[0] = player.getVideoSize().height;
+                for (Tracks.Group group : player.getCurrentTracks().getGroups()) {
+                    if (group.getType() != C.TRACK_TYPE_VIDEO) continue;
+                    for (int index = 0; index < group.length; index++) {
+                        if (group.isTrackSelected(index)) chosen[0] = group.getTrackFormat(index).height;
+                    }
+                }
+            });
+            if (rendered[0] == expected && chosen[0] == expected) return;
+            SystemClock.sleep(100);
+        }
+        throw new AssertionError("Expected " + expected + "p; selected " + chosen[0] + "p, rendered " + rendered[0] + "p");
     }
 
     private void awaitSpanishTrack(ActivityScenario<ExternalPlaybackActivity> scenario, int type) {
