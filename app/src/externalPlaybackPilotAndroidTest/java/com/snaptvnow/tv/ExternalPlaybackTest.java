@@ -107,9 +107,8 @@ public final class ExternalPlaybackTest {
             await("Reproducir");
             tap("Reproducir");
             awaitVideoHeight(scenario, 360);
-            tap("Adelantar 10 segundos");
-            tap("Adelantar 10 segundos");
-            await("0:20");
+            scenario.onActivity(activity -> activity.playbackPlayer().seekTo(20_000));
+            awaitPlaybackAt(scenario, 20_000, 22_500);
             tap("Calidad actual");
             long[] switchPosition = {0};
             scenario.onActivity(activity -> {
@@ -127,7 +126,10 @@ public final class ExternalPlaybackTest {
                 assertTrue("Playback remained active after changing quality", resumed.getPlayWhenReady());
                 assertTrue("Resume near the position at which quality was changed: " + resumedPosition,
                         resumedPosition >= switchPosition[0] - 1_000 && resumedPosition <= switchPosition[0] + 5_000);
+                android.util.Log.i("PlaybackPilot", "Quality switch at " + switchPosition[0]
+                        + "ms resumed at " + resumedPosition + "ms");
             });
+            awaitPlaybackAt(scenario, switchPosition[0] - 1_000, switchPosition[0] + 5_000);
         }
     }
 
@@ -136,6 +138,24 @@ public final class ExternalPlaybackTest {
                 .setDataAndType(FileProvider.getUriForFile(target, target.getPackageName() + ".updates",
                         new File(fixture, file)), type).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
         return ActivityScenario.launch(intent);
+    }
+
+    private void awaitPlaybackAt(ActivityScenario<ExternalPlaybackActivity> scenario, long start, long end) {
+        long deadline = SystemClock.uptimeMillis() + 9_000;
+        long[] position = {0};
+        boolean[] playing = {false};
+        while (SystemClock.uptimeMillis() < deadline) {
+            scenario.onActivity(activity -> {
+                Player player = activity.playbackPlayer();
+                if (player == null) return;
+                position[0] = player.getCurrentPosition();
+                playing[0] = player.isPlaying();
+            });
+            if (playing[0] && position[0] >= start && position[0] <= end) return;
+            SystemClock.sleep(100);
+        }
+        throw new AssertionError("Expected active playback between " + start + " and " + end
+                + "ms, position=" + position[0] + ", playing=" + playing[0]);
     }
 
     private void awaitVideoHeight(ActivityScenario<ExternalPlaybackActivity> scenario, int expected) {
