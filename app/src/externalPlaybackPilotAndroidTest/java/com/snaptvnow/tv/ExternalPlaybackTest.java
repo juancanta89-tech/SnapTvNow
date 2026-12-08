@@ -58,6 +58,12 @@ public final class ExternalPlaybackTest {
                 int height = activity.getWindowManager().getCurrentWindowMetrics().getBounds().height();
                 assertTrue("Controls are above the navigation area", bounds.bottom < height - bottom);
             });
+            Rect audio = new Rect();
+            Rect quality = new Rect();
+            await("Idioma del audio").getBoundsInScreen(audio);
+            await("Calidad actual").getBoundsInScreen(quality);
+            assertTrue("Transport, audio and quality share one compact row",
+                    bounds.centerY() == audio.centerY() && audio.centerY() == quality.centerY());
             assertTrue(pause.performAction(AccessibilityNodeInfo.ACTION_CLICK));
             await("Reproducir");
             tap("Adelantar 10 segundos");
@@ -71,6 +77,7 @@ public final class ExternalPlaybackTest {
             tap("Elegir pista o desactivar");
             tap("español");
             awaitSpanishTrack(scenario, C.TRACK_TYPE_TEXT);
+            tap("Más opciones");
             tap("Sincronización");
             tap("Ajustar audio");
             tap("Retrasar");
@@ -93,6 +100,8 @@ public final class ExternalPlaybackTest {
         try (ActivityScenario<ExternalPlaybackActivity> scenario = open("master.m3u8", "application/vnd.apple.mpegurl")) {
             tap("Pausar");
             tap("Calidad actual");
+            await("Calidad de imagen");
+            await("Automático");
             await("360p");
             tap("360p");
             await("Reproducir");
@@ -165,8 +174,24 @@ public final class ExternalPlaybackTest {
 
     private void tap(String text) {
         AccessibilityNodeInfo node = await(text);
+        AccessibilityNodeInfo match = node;
         while (!node.isClickable() && node.getParent() != null) node = node.getParent();
-        assertTrue("Could not activate " + text, node.performAction(AccessibilityNodeInfo.ACTION_CLICK));
+        if (node.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return;
+        Rect bounds = new Rect();
+        match.getBoundsInScreen(bounds);
+        assertTrue("Control is off screen: " + text, !bounds.isEmpty());
+        long now = SystemClock.uptimeMillis();
+        android.view.MotionEvent down = android.view.MotionEvent.obtain(now, now,
+                android.view.MotionEvent.ACTION_DOWN, bounds.centerX(), bounds.centerY(), 0);
+        android.view.MotionEvent up = android.view.MotionEvent.obtain(now, now + 60,
+                android.view.MotionEvent.ACTION_UP, bounds.centerX(), bounds.centerY(), 0);
+        try {
+            assertTrue(instrumentation.getUiAutomation().injectInputEvent(down, true));
+            assertTrue(instrumentation.getUiAutomation().injectInputEvent(up, true));
+        } finally {
+            down.recycle();
+            up.recycle();
+        }
     }
 
     private AccessibilityNodeInfo await(String text) {

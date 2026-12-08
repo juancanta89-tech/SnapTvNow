@@ -1,11 +1,12 @@
 package com.snaptvnow.tv;
 
 import android.app.AlertDialog;
+import android.app.Dialog;
 import android.content.Context;
 import android.content.res.ColorStateList;
 import android.graphics.Color;
 import android.graphics.drawable.GradientDrawable;
-import android.graphics.drawable.StateListDrawable;
+import android.graphics.Typeface;
 import android.view.Gravity;
 import android.view.KeyEvent;
 import android.view.View;
@@ -34,7 +35,8 @@ import java.util.Locale;
 final class ExternalPlaybackControls extends LinearLayout implements Player.Listener {
     private static final int PROGRESS_MAX = 10_000;
     private static final Locale SPANISH = Locale.forLanguageTag("es");
-    private static final int ACCENT = 0xFF54E5D5;
+    private static final int ACCENT = ExternalPlaybackMenu.ACCENT;
+    static final int SELECT_ACTION = -2;
     private final PlayerView video;
     private final Runnable rebufferVideo;
     private List<HlsMultivariantPlaylist.Variant> hlsVariants;
@@ -46,7 +48,6 @@ final class ExternalPlaybackControls extends LinearLayout implements Player.List
     private final Button rewind;
     private final Button forward;
     private final Button quality;
-    private final Button speed;
     private final Runnable hide = this::hideControls;
     private final Runnable refresh = new Runnable() {
         @Override public void run() {
@@ -56,7 +57,7 @@ final class ExternalPlaybackControls extends LinearLayout implements Player.List
     };
     private Player player;
     private boolean scrubbing;
-    private AlertDialog openDialog;
+    private Dialog openDialog;
 
     ExternalPlaybackControls(Context context, PlayerView video, Runnable subtitles,
             Runnable sync, Runnable screen, Runnable close, Runnable rebufferVideo) {
@@ -64,11 +65,11 @@ final class ExternalPlaybackControls extends LinearLayout implements Player.List
         this.video = video;
         this.rebufferVideo = rebufferVideo;
         setOrientation(VERTICAL);
-        setPadding(dp(10), dp(6), dp(10), dp(5));
-        GradientDrawable panel = new GradientDrawable();
-        panel.setColor(0xF0131E30);
-        panel.setCornerRadius(dp(16));
-        panel.setStroke(dp(1), 0xFF365361);
+        setPadding(dp(8), dp(3), dp(8), dp(3));
+        GradientDrawable panel = new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
+                new int[]{0x98101E28, 0xF20C1823});
+        panel.setCornerRadius(dp(14));
+        panel.setStroke(dp(1), 0x80436C74);
         setBackground(panel);
         setVisibility(GONE);
 
@@ -100,31 +101,23 @@ final class ExternalPlaybackControls extends LinearLayout implements Player.List
             }
         });
         timeline.addView(positionText);
-        timeline.addView(progress, new LayoutParams(0, dp(36), 1));
+        timeline.addView(progress, new LayoutParams(0, dp(28), 1));
         timeline.addView(durationText);
         addView(timeline, new LayoutParams(-1, -2));
 
-        LinearLayout transport = addControlRow();
-        rewind = addButton(transport, "−10 s", "Retroceder 10 segundos", () -> player.seekBack());
-        playPause = addButton(transport, "Pausa", "Pausar", this::togglePlayback);
-        forward = addButton(transport, "+10 s", "Adelantar 10 segundos", () -> player.seekForward());
-        addButton(transport, "Audio", "Idioma del audio", () -> showTrackMenu(C.TRACK_TYPE_AUDIO));
-        addButton(transport, "CC", "Subtítulos", subtitles);
-
-        LinearLayout settings = addControlRow();
-        quality = addButton(settings, "Calidad", "Calidad", () -> showTrackMenu(C.TRACK_TYPE_VIDEO));
-        addButton(settings, "Sinc.", "Sincronización", sync);
-        speed = addButton(settings, "1×", "Velocidad", this::showSpeedMenu);
-        addButton(settings, "Pantalla", "Pantalla", screen);
-        addButton(settings, "Salir", "Salir del reproductor", close);
-    }
-
-    private LinearLayout addControlRow() {
-        LinearLayout row = new LinearLayout(getContext());
-        LayoutParams layout = new LayoutParams(-1, -2);
-        layout.topMargin = dp(4);
-        addView(row, layout);
-        return row;
+        LinearLayout row = new LinearLayout(context);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        addView(row, new LayoutParams(-1, -2));
+        rewind = addButton(row, "Retroceder", "Retroceder 10 segundos", () -> player.seekBack());
+        playPause = addButton(row, "Pausar", "Pausar", this::togglePlayback);
+        forward = addButton(row, "Adelantar", "Adelantar 10 segundos", () -> player.seekForward());
+        View divider = new View(context);
+        divider.setBackgroundColor(0x705C7D84);
+        row.addView(divider, new LayoutParams(dp(1), dp(22)));
+        quality = addButton(row, null, "Calidad", () -> showTrackMenu(C.TRACK_TYPE_VIDEO));
+        addButton(row, "Audio", "Idioma del audio", () -> showTrackMenu(C.TRACK_TYPE_AUDIO));
+        addButton(row, "CC", "Subtítulos", subtitles);
+        addButton(row, "Más", "Más opciones", () -> showOptions(sync, screen, close));
     }
 
     private TextView timeLabel() {
@@ -136,39 +129,62 @@ final class ExternalPlaybackControls extends LinearLayout implements Player.List
         return text;
     }
 
-    private Button addButton(LinearLayout row, String text, String description, Runnable action) {
-        Button button = new Button(getContext());
-        button.setText(text);
+    private Button addButton(LinearLayout row, String icon, String description, Runnable action) {
+        Button button = new Button(getContext()) {
+            @Override protected void onDraw(android.graphics.Canvas canvas) {
+                if (getTag() instanceof ExternalPlaybackGlyph glyph) {
+                    int size = glyph.getIntrinsicWidth();
+                    int x = (getWidth() - size) / 2;
+                    int y = (getHeight() - size) / 2;
+                    glyph.setAlpha(isEnabled() ? 255 : 105);
+                    glyph.setBounds(x, y, x + size, y + size);
+                    glyph.draw(canvas);
+                }
+                super.onDraw(canvas);
+            }
+        };
         button.setContentDescription(description);
+        button.setFocusable(true);
+        if (android.os.Build.VERSION.SDK_INT >= 26) button.setTooltipText(description);
+        if (icon != null) setGlyph(button, icon);
         button.setAllCaps(false);
         button.setTextSize(13);
+        button.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+        button.setGravity(Gravity.CENTER);
         button.setMinimumWidth(0);
         button.setMinWidth(0);
-        button.setPadding(dp(2), 0, dp(2), 0);
+        button.setPadding(0, 0, 0, 0);
         button.setMaxLines(1);
-        button.setTextColor(new ColorStateList(new int[][]{{android.R.attr.state_focused}, {}},
-                new int[]{0xFF0B2632, Color.WHITE}));
-        StateListDrawable states = new StateListDrawable();
-        states.addState(new int[]{android.R.attr.state_focused}, buttonSurface(ACCENT));
-        states.addState(new int[]{android.R.attr.state_pressed}, buttonSurface(0xFF3E647B));
-        states.addState(new int[]{}, buttonSurface(0xFF223852));
-        button.setBackground(states);
+        button.setTextColor(ExternalPlaybackMenu.INK);
+        button.setBackground(ExternalPlaybackMenu.focusSurface(Color.TRANSPARENT, dp(10), dp(1)));
         button.setOnFocusChangeListener((view, focused) -> scheduleHide());
         button.setOnClickListener(v -> {
             if (player != null) action.run();
             scheduleHide();
         });
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, dp(48), 1);
-        if (row.getChildCount() > 0) lp.setMarginStart(dp(4));
-        row.addView(button, lp);
+        row.addView(button, new LinearLayout.LayoutParams(0, dp(48), 1));
         return button;
     }
 
-    private GradientDrawable buttonSurface(int color) {
-        GradientDrawable shape = new GradientDrawable();
-        shape.setCornerRadius(dp(8));
-        shape.setColor(color);
-        return shape;
+    private void setGlyph(Button button, String name) {
+        if (button.getTag() instanceof ExternalPlaybackGlyph old && old.is(name)) return;
+        button.setTag(new ExternalPlaybackGlyph(name, dp(23), ExternalPlaybackMenu.INK));
+        button.invalidate();
+    }
+
+    private void showOptions(Runnable sync, Runnable screen, Runnable close) {
+        showMenu("Más opciones", null,
+                new String[]{"Sincronización · Audio y subtítulos", "Velocidad · " + playbackRate(),
+                        "Pantalla · Ajuste de imagen", "Salir del reproductor"},
+                SELECT_ACTION, choice -> {
+                    switch (choice) {
+                        case 0: sync.run(); break;
+                        case 1: showSpeedMenu(); break;
+                        case 2: screen.run(); break;
+                        case 3: close.run(); break;
+                        default: break;
+                    }
+                });
     }
 
     void setPlayer(Player replacement) {
@@ -239,7 +255,7 @@ final class ExternalPlaybackControls extends LinearLayout implements Player.List
     private void updateControls() {
         if (player == null) return;
         boolean playing = player.getPlayWhenReady() && player.getPlaybackState() != Player.STATE_ENDED;
-        playPause.setText(playing ? "Pausa" : "Play");
+        setGlyph(playPause, playing ? "Pausar" : "Reproducir");
         playPause.setContentDescription(playing ? "Pausar" : "Reproducir");
         rewind.setEnabled(player.isCommandAvailable(Player.COMMAND_SEEK_BACK));
         forward.setEnabled(player.isCommandAvailable(Player.COMMAND_SEEK_FORWARD));
@@ -247,9 +263,12 @@ final class ExternalPlaybackControls extends LinearLayout implements Player.List
         int height = player.getVideoSize().height;
         quality.setText(height > 0 ? height + "p" : "Calidad");
         quality.setContentDescription(height > 0 ? "Calidad actual " + height + "p" : "Calidad");
-        float rate = player.getPlaybackParameters().speed;
-        speed.setText((rate == (int) rate ? Integer.toString((int) rate) : Float.toString(rate).replace('.', ',')) + "×");
         updateProgress();
+    }
+
+    private String playbackRate() {
+        float rate = player.getPlaybackParameters().speed;
+        return (rate == (int) rate ? Integer.toString((int) rate) : Float.toString(rate).replace('.', ',')) + "×";
     }
 
     private boolean canSeek() {
@@ -296,16 +315,13 @@ final class ExternalPlaybackControls extends LinearLayout implements Player.List
             default -> "Pistas de subtítulos";
         };
         if (tracks.isEmpty()) {
-            showDialog(new AlertDialog.Builder(getContext()).setTitle(title)
-                    .setMessage(type == C.TRACK_TYPE_TEXT ? "El video no incluye pistas de subtítulos."
-                            : "La fuente aún no ofrece una pista compatible.")
-                    .setPositiveButton("Cerrar", null));
+            showMenu(title, type == C.TRACK_TYPE_TEXT ? "El video no incluye pistas de subtítulos."
+                            : "La fuente aún no ofrece una pista compatible.", new String[0], -1, null);
             return;
         }
         if (type == C.TRACK_TYPE_VIDEO && tracks.size() == 1) {
-            showDialog(new AlertDialog.Builder(getContext()).setTitle(title)
-                    .setMessage(trackLabel(tracks.get(0).format(), type, 1) + " · Única calidad recibida")
-                    .setPositiveButton("Cerrar", null));
+            showMenu(title, "Esta fuente entrega una sola calidad.",
+                    new String[]{trackLabel(tracks.get(0).format(), type, 1)}, 0, null);
             return;
         }
         List<String> names = new ArrayList<>();
@@ -313,14 +329,15 @@ final class ExternalPlaybackControls extends LinearLayout implements Player.List
         int checked = type == C.TRACK_TYPE_TEXT && !settings.disabledTrackTypes.contains(type) ? -1 : 0;
         for (int i = 0; i < tracks.size(); i++) {
             TrackChoice track = tracks.get(i);
-            names.add(trackLabel(track.format(), type, i + 1));
+            String label = trackLabel(track.format(), type, i + 1);
+            if (type == C.TRACK_TYPE_AUDIO && track.group.isTrackSelected(track.index)) label += " · En reproducción";
+            names.add(label);
             if (type == C.TRACK_TYPE_TEXT ? track.group.isTrackSelected(track.index)
                     : settings.overrides.containsKey(track.group.getMediaTrackGroup()) && track.group.isTrackSelected(track.index)) {
                 checked = i + 1;
             }
         }
-        showDialog(new AlertDialog.Builder(getContext()).setTitle(title)
-                .setSingleChoiceItems(names.toArray(new String[0]), checked, (dialog, which) -> {
+        showMenu(title, null, names.toArray(new String[0]), checked, which -> {
                     if (player == menuPlayer) {
                         TrackSelectionParameters.Builder choice = player.getTrackSelectionParameters().buildUpon()
                                 .clearOverridesOfType(type).setTrackTypeDisabled(type, type == C.TRACK_TYPE_TEXT && which == 0);
@@ -334,8 +351,7 @@ final class ExternalPlaybackControls extends LinearLayout implements Player.List
                             if (type == C.TRACK_TYPE_VIDEO) rebufferVideo.run();
                         }
                     }
-                    dialog.dismiss();
-                }).setNegativeButton("Cerrar", null));
+                });
     }
 
     int selectedHlsQuality() {
@@ -362,8 +378,7 @@ final class ExternalPlaybackControls extends LinearLayout implements Player.List
             names.add(trackLabel(hlsVariants.get(index).format, C.TRACK_TYPE_VIDEO, index + 1));
             if (hlsSelection == index) checked = names.size() - 1;
         }
-        showDialog(new AlertDialog.Builder(getContext()).setTitle("Calidad de imagen")
-                .setSingleChoiceItems(names.toArray(new String[0]), checked, (dialog, which) -> {
+        showMenu("Calidad de imagen", null, names.toArray(new String[0]), checked, which -> {
                     int variant = which == 0 ? C.INDEX_UNSET : indices.get(which - 1);
                     if (variant != hlsSelection && player != null) {
                         hlsSelection = variant;
@@ -371,8 +386,7 @@ final class ExternalPlaybackControls extends LinearLayout implements Player.List
                                 .clearOverridesOfType(C.TRACK_TYPE_VIDEO).build());
                         rebufferVideo.run();
                     }
-                    dialog.dismiss();
-                }).setNegativeButton("Cerrar", null));
+                });
         return true;
     }
 
@@ -395,16 +409,23 @@ final class ExternalPlaybackControls extends LinearLayout implements Player.List
         String[] labels = {"0,5×", "0,75×", "1×", "1,25×", "1,5×", "1,75×", "2×"};
         int checked = 2;
         for (int i = 0; i < speeds.length; i++) if (player.getPlaybackParameters().speed == speeds[i]) checked = i;
-        showDialog(new AlertDialog.Builder(getContext()).setTitle("Velocidad de reproducción")
-                .setSingleChoiceItems(labels, checked, (dialog, index) -> {
-                    if (player != null) player.setPlaybackSpeed(speeds[index]);
-                    dialog.dismiss();
-                }).setNegativeButton("Cerrar", null));
+        showMenu("Velocidad de reproducción", null, labels, checked, index -> {
+            if (player != null) player.setPlaybackSpeed(speeds[index]);
+        });
+    }
+
+    interface MenuAction { void select(int choice); }
+
+    void showMenu(String title, String message, String[] options, int selected, MenuAction action) {
+        open(new ExternalPlaybackMenu(getContext(), title, message, options, selected, action));
     }
 
     void showDialog(AlertDialog.Builder builder) {
+        open(builder.create());
+    }
+
+    private void open(Dialog dialog) {
         removeCallbacks(hide);
-        AlertDialog dialog = builder.create();
         openDialog = dialog;
         dialog.setOnDismissListener(ignored -> {
             if (openDialog == dialog) {

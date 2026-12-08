@@ -173,7 +173,7 @@ public final class ExternalPlaybackActivity extends Activity {
 
         if (source == null) {
             showNotice(request != null && Intent.ACTION_MAIN.equals(request.getAction())
-                    ? "Desde tu app de video, elige Abrir con → SNAPTVNOW Prueba 3."
+                    ? "Desde tu app de video, elige Abrir con → SNAPTVNOW Prueba 4."
                     : "No se recibió un video compatible.", false);
         } else if (!approved) {
             showNotice("Abrir video externo en SNAPTVNOW", true);
@@ -280,7 +280,7 @@ public final class ExternalPlaybackActivity extends Activity {
     private void showSubtitleMenu() {
         String[] items = {"Elegir pista o desactivar", "Abrir archivo SRT o VTT", "Ajustar sincronización",
                 "Tamaño", "Color", "Fondo", "Posición"};
-        controls.showDialog(new AlertDialog.Builder(this).setTitle("Subtítulos").setItems(items, (dialog, choice) -> {
+        controls.showMenu("Subtítulos", null, items, ExternalPlaybackControls.SELECT_ACTION, choice -> {
             switch (choice) {
                 case 0: controls.showTrackMenu(C.TRACK_TYPE_TEXT); break;
                 case 1: pickSubtitleFile(); break;
@@ -295,16 +295,14 @@ public final class ExternalPlaybackActivity extends Activity {
                         captionPosition, value -> captionPosition = value); break;
                 default: break;
             }
-        }).setNegativeButton("Cerrar", null));
+        });
     }
 
     private void showCaptionOptions(String label, String[] options, int selected, CaptionSetting change) {
-        controls.showDialog(new AlertDialog.Builder(this).setTitle(label)
-                .setSingleChoiceItems(options, selected, (dialog, choice) -> {
-                    change.accept(choice);
-                    applyCaptionStyle();
-                    dialog.dismiss();
-                }).setNegativeButton("Cerrar", null));
+        controls.showMenu(label, null, options, selected, choice -> {
+            change.accept(choice);
+            applyCaptionStyle();
+        });
     }
 
     private interface CaptionSetting { void accept(int value); }
@@ -322,9 +320,8 @@ public final class ExternalPlaybackActivity extends Activity {
     }
 
     private void showSyncMenu() {
-        controls.showDialog(new AlertDialog.Builder(this).setTitle("Sincronización")
-                .setItems(new String[]{"Ajustar audio", "Ajustar subtítulos"},
-                        (dialog, index) -> showDelayMenu(index == 0)).setNegativeButton("Cerrar", null));
+        controls.showMenu("Sincronización", null, new String[]{"Ajustar audio", "Ajustar subtítulos"},
+                ExternalPlaybackControls.SELECT_ACTION, index -> showDelayMenu(index == 0));
     }
 
     private void showDelayMenu(boolean audio) {

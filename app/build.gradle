@@ -23,9 +23,9 @@ android { namespace 'com.snaptvnow.tv'; compileSdk 36
  }
  buildTypes { release { signingConfig signingConfigs.production }; debug {
    if (externalPlaybackPilot) {
-    applicationIdSuffix '.playbackpilot3'
-    versionNameSuffix '-playback-pilot-3'
-    manifestPlaceholders.appLabel = 'SNAPTVNOW Prueba 3'
+    applicationIdSuffix '.playbackpilot4'
+    versionNameSuffix '-playback-pilot-4'
+    manifestPlaceholders.appLabel = 'SNAPTVNOW Prueba 4'
    } else if (!box) {
     applicationIdSuffix '.vpntrial3'
     versionNameSuffix '-vpn-test-3'
