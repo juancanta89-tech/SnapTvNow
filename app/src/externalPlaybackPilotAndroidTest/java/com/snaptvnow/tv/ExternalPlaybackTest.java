@@ -160,15 +160,27 @@ public final class ExternalPlaybackTest {
     }
 
     @Test public void importsSpanishSubtitlesWithoutLosingPlaybackPosition() throws Exception {
-        org.json.JSONObject response = new org.json.JSONObject("{\"subtitles\":["
-                + "{\"url\":\"https://example.invalid/english.srt\",\"lang\":\"eng\"},"
-                + "{\"url\":\"https://example.invalid/spanish.vtt\",\"lang\":\"spa\"},"
-                + "{\"url\":\"http://example.invalid/unsafe.srt\",\"lang\":\"spa\"}]}");
+        String catalog = "{\"id\":1,\"result\":{\"structuredContent\":{\"results\":["
+                + "{\"file_id\":4508179,\"language\":\"es\",\"release\":\"1080p.BluRay\"},"
+                + "{\"file_id\":4508179,\"language\":\"es\"},"
+                + "{\"file_id\":22,\"language\":\"ea\",\"release\":\"WEB\"},"
+                + "{\"language\":\"es\"}]}}}";
+        org.json.JSONObject response = OnlineSubtitleCatalog.readReply(catalog, "application/json");
         java.util.List<OnlineSubtitleCatalog.Track> rows = OnlineSubtitleCatalog.readTracks(response);
-        assertTrue("Use HTTPS and show Spanish first", rows.size() == 2 && rows.get(0).language().equals("es"));
-        File subtitle = new File(fixture, "online-spanish.vtt");
-        java.nio.file.Files.write(subtitle.toPath(), ("WEBVTT\n\n00:00:09.000 --> 00:00:29.000\n"
-                + "Subtítulo externo comprobado\n").getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        assertTrue("Use distinct provider file IDs and identify Latin American Spanish",
+                rows.size() == 2 && rows.get(0).fileId() == 4508179 && rows.get(1).label().startsWith("Español latino"));
+        String authorization = "{\"id\":1,\"result\":{\"isError\":true,\"content\":["
+                + "{\"type\":\"text\",\"text\":\"This server needs your OpenSubtitles login\"}]}}";
+        try {
+            OnlineSubtitleCatalog.readReply(authorization, "application/json");
+            throw new AssertionError("HTTP success must not hide a download authorization error");
+        } catch (OnlineSubtitleCatalog.DownloadAuthorizationRequired expected) {
+            // The download can be retried after authorization.
+        }
+        org.json.JSONObject hosted = new org.json.JSONObject().put("format", "srt")
+                .put("content", "1\n00:00:09,000 --> 00:00:29,000\nSubtítulo externo comprobado\n");
+        OnlineSubtitleCatalog.FileTrack subtitle = OnlineSubtitleCatalog.cacheTrack(hosted, rows.get(0), target.getCacheDir());
+        assertTrue("Cache uses the SubRip MIME type", MimeTypes.APPLICATION_SUBRIP.equals(subtitle.mime()));
         try (ActivityScenario<ExternalPlaybackActivity> scenario = open("master.m3u8", "application/vnd.apple.mpegurl")) {
             await("Pausar");
             tap("Subtítulos");
@@ -181,8 +193,8 @@ public final class ExternalPlaybackTest {
             tap("Cancelar");
             scenario.onActivity(activity -> activity.playbackPlayer().seekTo(12_000));
             awaitPlaybackAt(scenario, 12_000, 14_000);
-            scenario.onActivity(activity -> activity.installSubtitle(android.net.Uri.fromFile(subtitle),
-                    MimeTypes.TEXT_VTT, "es", "Español · OpenSubtitles"));
+            scenario.onActivity(activity -> activity.installSubtitle(subtitle.uri(),
+                    subtitle.mime(), subtitle.language(), subtitle.label()));
             awaitPlaybackAt(scenario, 11_000, 17_000);
             awaitSpanishTrack(scenario, C.TRACK_TYPE_TEXT);
             long deadline = SystemClock.uptimeMillis() + 5_000;

@@ -64,20 +64,6 @@ jobs:
           key: snaptv-audio-1.11.1-6.1.4-ndk26b-v1-${{ runner.os }}
       - name: Build isolated test APK and the synthetic playback fixture
         run: |
-          python3 - <<'PY'
-          import json, urllib.request
-          base='https://opensubtitles-v3.strem.io/subtitles/movie/'
-          for title in ('tt0099785','tt0017136'):
-              try:
-                  response=json.load(urllib.request.urlopen(base+title+'.json', timeout=8))
-                  tracks=response.get('subtitles', [])
-                  languages={str(x.get('lang', '')) for x in tracks}
-                  print('OpenSubtitles public catalog', title, 'tracks:', len(tracks),
-                        'Spanish:', any(x.startswith('es') or x in ('spa','spl') for x in languages))
-              except Exception as failure:
-                  print('OpenSubtitles public catalog check', title, type(failure).__name__,
-                        getattr(failure, 'code', ''))
-          PY
           command -v ffmpeg || { sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg; }
           bash scripts/build-external-playback-fixture.sh
           gradle :app:assembleDebug :app:assembleDebugAndroidTest --no-daemon

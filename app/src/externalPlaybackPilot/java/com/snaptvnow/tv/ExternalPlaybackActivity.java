@@ -75,6 +75,7 @@ public final class ExternalPlaybackActivity extends Activity {
     private String subtitleMime;
     private String subtitleLanguage;
     private String subtitleLabel;
+    private String subtitleApiKey;
     private String subtitleTitle = "";
     private int subtitleSeason;
     private int subtitleEpisode;
@@ -517,7 +518,8 @@ public final class ExternalPlaybackActivity extends Activity {
             String seasonInput = season.getText().toString();
             String episodeInput = episode.getText().toString();
             boolean series = !seasonInput.isEmpty() || !episodeInput.isEmpty();
-            if (series && (seasonInput.isEmpty() || episodeInput.isEmpty() || Integer.parseInt(episodeInput) == 0)) {
+            if (series && (!seasonInput.matches("[0-9]{1,3}") || !episodeInput.matches("[0-9]{1,4}")
+                    || Integer.parseInt(episodeInput) == 0)) {
                 episode.setError("Indica la temporada y un episodio mayor que 0");
                 return;
             }
@@ -561,13 +563,62 @@ public final class ExternalPlaybackActivity extends Activity {
             }
             String[] rows = new String[tracks.size()];
             for (int i = 0; i < rows.length; i++) rows[i] = tracks.get(i).label();
-            controls.showMenu("OpenSubtitles", title.label(), rows, ExternalPlaybackControls.SELECT_ACTION, choice ->
-                    runSubtitleRequest("Cargando subtítulo…", () -> OnlineSubtitleCatalog.fetchTrack(tracks.get(choice), getCacheDir()),
-                            track -> installSubtitle(track.uri(), track.mime(), track.language(), track.label())));
+            controls.showMenu("OpenSubtitles", title.label(), rows, ExternalPlaybackControls.SELECT_ACTION,
+                    choice -> downloadSubtitle(tracks.get(choice)));
+        });
+    }
+
+    private void downloadSubtitle(OnlineSubtitleCatalog.Track track) {
+        String key = subtitleApiKey;
+        if (key == null) {
+            showSubtitleKey(track, false);
+            return;
+        }
+        runSubtitleRequest("Cargando subtítulo…", () -> OnlineSubtitleCatalog.fetchTrack(track, getCacheDir(), key),
+                file -> installSubtitle(file.uri(), file.mime(), file.language(), file.label()), failure -> {
+                    if (failure instanceof OnlineSubtitleCatalog.DownloadAuthorizationRequired) {
+                        subtitleApiKey = null;
+                        showSubtitleKey(track, true);
+                    } else {
+                        showSubtitleMessage("No se pudo cargar el archivo. Prueba otra pista o ábrela como SRT o VTT.");
+                    }
+                });
+    }
+
+    private void showSubtitleKey(OnlineSubtitleCatalog.Track track, boolean rejected) {
+        LinearLayout form = new LinearLayout(this);
+        form.setOrientation(LinearLayout.VERTICAL);
+        form.setPadding(dp(22), dp(8), dp(22), 0);
+        EditText key = subtitleField("Clave API de OpenSubtitles", false);
+        key.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        key.setSaveEnabled(false);
+        form.addView(key);
+        AlertDialog dialog = new AlertDialog.Builder(this).setTitle("Autorizar descargas")
+                .setMessage(rejected ? "OpenSubtitles rechazó la clave. Comprueba que sea la clave API de tu cuenta."
+                        : "Introduce tu clave API de OpenSubtitles. Se conserva solo mientras está abierto este reproductor.")
+                .setView(form).setNegativeButton("Cancelar", null).setPositiveButton("Descargar", null).create();
+        dialog.getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
+        controls.showDialog(dialog);
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(view -> {
+            String value = key.getText().toString().trim();
+            if (!value.matches("[!-~]{1,120}")) {
+                key.setError("Introduce una clave API válida");
+                return;
+            }
+            subtitleApiKey = value;
+            key.setText("");
+            dialog.dismiss();
+            downloadSubtitle(track);
         });
     }
 
     private <T> void runSubtitleRequest(String message, Callable<T> action, Consumer<T> loaded) {
+        runSubtitleRequest(message, action, loaded, failure ->
+                showSubtitleMessage("No se pudo completar la consulta a OpenSubtitles. Intenta de nuevo."));
+    }
+
+    private <T> void runSubtitleRequest(String message, Callable<T> action, Consumer<T> loaded,
+                                        Consumer<Exception> onFailure) {
         AlertDialog progress = new AlertDialog.Builder(this).setTitle("OpenSubtitles").setMessage(message)
                 .setNegativeButton("Cancelar", null).create();
         controls.showDialog(progress);
@@ -583,7 +634,7 @@ public final class ExternalPlaybackActivity extends Activity {
                 runOnUiThread(() -> {
                     if (isFinishing() || !progress.isShowing()) return;
                     progress.dismiss();
-                    showSubtitleMessage("No se pudo completar la consulta a OpenSubtitles. Intenta de nuevo.");
+                    onFailure.accept(failure);
                 });
             }
         }, "SubtitleSearch");
