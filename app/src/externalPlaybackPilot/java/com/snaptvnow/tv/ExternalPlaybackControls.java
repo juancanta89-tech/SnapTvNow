@@ -34,6 +34,7 @@ final class ExternalPlaybackControls extends LinearLayout implements Player.List
     private static final Locale SPANISH = Locale.forLanguageTag("es");
     private static final int ACCENT = 0xFF54E5D5;
     private final PlayerView video;
+    private final Runnable rebufferVideo;
     private final SeekBar progress;
     private final TextView positionText;
     private final TextView durationText;
@@ -54,9 +55,10 @@ final class ExternalPlaybackControls extends LinearLayout implements Player.List
     private AlertDialog openDialog;
 
     ExternalPlaybackControls(Context context, PlayerView video, Runnable subtitles,
-            Runnable sync, Runnable screen, Runnable close) {
+            Runnable sync, Runnable screen, Runnable close, Runnable rebufferVideo) {
         super(context);
         this.video = video;
+        this.rebufferVideo = rebufferVideo;
         setOrientation(VERTICAL);
         setPadding(dp(10), dp(6), dp(10), dp(5));
         GradientDrawable panel = new GradientDrawable();
@@ -321,9 +323,11 @@ final class ExternalPlaybackControls extends LinearLayout implements Player.List
                             TrackChoice track = tracks.get(which - 1);
                             choice.setOverrideForType(new TrackSelectionOverride(track.group.getMediaTrackGroup(), track.index));
                         }
-                        long position = player.getCurrentPosition();
-                        player.setTrackSelectionParameters(choice.build());
-                        if (type == C.TRACK_TYPE_VIDEO && canSeek()) player.seekTo(position);
+                        TrackSelectionParameters updated = choice.build();
+                        if (!updated.equals(player.getTrackSelectionParameters())) {
+                            player.setTrackSelectionParameters(updated);
+                            if (type == C.TRACK_TYPE_VIDEO) rebufferVideo.run();
+                        }
                     }
                     dialog.dismiss();
                 }).setNegativeButton("Cerrar", null));

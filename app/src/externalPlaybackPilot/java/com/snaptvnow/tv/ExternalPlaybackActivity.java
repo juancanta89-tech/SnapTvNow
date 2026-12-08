@@ -121,7 +121,7 @@ public final class ExternalPlaybackActivity extends Activity {
         stage.addView(playerView, new FrameLayout.LayoutParams(-1, -1));
 
         controls = new ExternalPlaybackControls(this, playerView, this::showSubtitleMenu,
-                this::showSyncMenu, this::showScreenMenu, this::finish);
+                this::showSyncMenu, this::showScreenMenu, this::finish, this::reloadSelectedQuality);
         FrameLayout.LayoutParams controlPosition = new FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM);
         stage.addView(controls, controlPosition);
 
@@ -240,6 +240,15 @@ public final class ExternalPlaybackActivity extends Activity {
             releasePlayer();
             showNotice("SNAPTVNOW no pudo abrir el video.", false);
         }
+    }
+
+    private void reloadSelectedQuality() {
+        MediaItem item = player.getCurrentMediaItem();
+        if (item == null) return;
+        long resumeAt = player.isCurrentMediaItemSeekable() ? player.getCurrentPosition() : C.TIME_UNSET;
+        // A seek within the existing buffer can keep minutes of video in the old quality.
+        player.setMediaItem(item, resumeAt);
+        player.prepare();
     }
 
     private void showSubtitleMenu() {
