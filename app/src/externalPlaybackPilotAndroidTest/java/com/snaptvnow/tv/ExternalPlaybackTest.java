@@ -38,7 +38,7 @@ public final class ExternalPlaybackTest {
     @Before public void copyFixture() throws Exception {
         assertTrue(fixture.isDirectory() || fixture.mkdirs());
         for (String name : instrumentation.getContext().getAssets().list("")) {
-            if (!name.matches("pistas\\.mkv|master\\.m3u8|(?:180|360)(?:\\.m3u8|_\\d+\\.ts)")) continue;
+            if (!name.matches("pistas\\.mkv|(?:master|multiaudio)\\.m3u8|(?:180|360|audio-en|audio-es)(?:\\.m3u8|_\\d+\\.ts)")) continue;
             try (InputStream in = instrumentation.getContext().getAssets().open(name);
                  FileOutputStream out = new FileOutputStream(new File(fixture, name))) {
                 byte[] buffer = new byte[8192];
@@ -159,16 +159,30 @@ public final class ExternalPlaybackTest {
         }
     }
 
-    @Test public void importsSpanishSubtitlesWithoutLosingPlaybackPosition() throws Exception {
+    @Test public void changesSubtitlesIndependentlyOfAudioAndQuality() throws Exception {
+        org.json.JSONObject available = new org.json.JSONObject()
+                .put("ja", 1).put("es", 5).put("en", 10).put("ea", 2).put("fr", 0)
+                .put("pt-BR", 2).put("pt-br", 3).put("zh-TW", 4);
+        java.util.List<OnlineSubtitleCatalog.Language> languages = OnlineSubtitleCatalog.readLanguages(available);
+        assertTrue("Language menu uses actual positive counts and shows Spanish and English first",
+                languages.size() == 6 && languages.get(0).code().equals("es") && languages.get(1).code().equals("ea")
+                        && languages.get(2).code().equals("en"));
+        assertTrue("Languages outside of Spanish and English remain available",
+                languages.stream().anyMatch(language -> language.code().equals("ja"))
+                        && languages.stream().anyMatch(language -> language.code().equals("pt-br"))
+                        && languages.stream().anyMatch(language -> language.code().equals("zh-tw")));
         String catalog = "{\"id\":1,\"result\":{\"structuredContent\":{\"results\":["
                 + "{\"file_id\":4508179,\"language\":\"es\",\"release\":\"1080p.BluRay\"},"
                 + "{\"file_id\":4508179,\"language\":\"es\"},"
                 + "{\"file_id\":22,\"language\":\"ea\",\"release\":\"WEB\"},"
+                + "{\"file_id\":23,\"language\":\"en\",\"release\":\"BluRay\",\"hearing_impaired\":true},"
+                + "{\"file_id\":24,\"language\":\"ja\",\"release\":\"BluRay\"},"
                 + "{\"language\":\"es\"}]}}}";
         org.json.JSONObject response = OnlineSubtitleCatalog.readReply(catalog, "application/json");
         java.util.List<OnlineSubtitleCatalog.Track> rows = OnlineSubtitleCatalog.readTracks(response);
         assertTrue("Use distinct provider file IDs and identify Latin American Spanish",
-                rows.size() == 2 && rows.get(0).fileId() == 4508179 && rows.get(1).label().startsWith("Español latino"));
+                rows.size() == 4 && rows.get(0).fileId() == 4508179 && rows.get(1).language().equals("es-419")
+                        && rows.get(2).language().equals("en") && rows.get(3).language().equals("ja"));
         String authorization = "{\"id\":1,\"result\":{\"isError\":true,\"content\":["
                 + "{\"type\":\"text\",\"text\":\"Access denied (403): The API key is invalid or not allowed to use this service\"}]}}";
         try {
@@ -178,10 +192,12 @@ public final class ExternalPlaybackTest {
             // The download can be retried after authorization.
         }
         org.json.JSONObject hosted = new org.json.JSONObject().put("format", "srt")
-                .put("content", "1\n00:00:09,000 --> 00:00:29,000\nSubtítulo externo comprobado\n");
-        OnlineSubtitleCatalog.FileTrack subtitle = OnlineSubtitleCatalog.cacheTrack(hosted, rows.get(0), target.getCacheDir());
-        assertTrue("Cache uses the SubRip MIME type", MimeTypes.APPLICATION_SUBRIP.equals(subtitle.mime()));
-        try (ActivityScenario<ExternalPlaybackActivity> scenario = open("master.m3u8", "application/vnd.apple.mpegurl")) {
+                .put("content", "1\n00:00:00,000 --> 00:00:29,000\nExternal English captions\n");
+        OnlineSubtitleCatalog.FileTrack english = OnlineSubtitleCatalog.cacheTrack(hosted, rows.get(2), target.getCacheDir());
+        hosted.put("content", "1\n00:00:00,000 --> 00:00:29,000\n日本語字幕\n");
+        OnlineSubtitleCatalog.FileTrack japanese = OnlineSubtitleCatalog.cacheTrack(hosted, rows.get(3), target.getCacheDir());
+        assertTrue("Cache uses the SubRip MIME type", MimeTypes.APPLICATION_SUBRIP.equals(english.mime()));
+        try (ActivityScenario<ExternalPlaybackActivity> scenario = open("multiaudio.m3u8", "application/vnd.apple.mpegurl")) {
             await("Pausar");
             tap("Subtítulos");
             tap("Elegir pista o desactivar");
@@ -191,23 +207,35 @@ public final class ExternalPlaybackTest {
             tap("Buscar en OpenSubtitles");
             await("Buscar en OpenSubtitles");
             tap("Cancelar");
-            scenario.onActivity(activity -> activity.playbackPlayer().seekTo(12_000));
-            awaitPlaybackAt(scenario, 12_000, 14_000);
-            scenario.onActivity(activity -> activity.installSubtitle(subtitle.uri(),
-                    subtitle.mime(), subtitle.language(), subtitle.label()));
-            awaitPlaybackAt(scenario, 11_000, 17_000);
-            awaitCaption(scenario, "Subtítulo externo comprobado");
+            tap("Idioma del audio");
+            tap("español ·");
+            awaitSpanishTrack(scenario, C.TRACK_TYPE_AUDIO);
+            scenario.onActivity(activity -> activity.playbackPlayer().seekTo(8_000));
+            awaitPlaybackAt(scenario, 8_000, 10_000);
+            scenario.onActivity(activity -> activity.installSubtitle(english.uri(),
+                    english.mime(), english.language(), english.label()));
+            awaitPlaybackAt(scenario, 7_000, 14_000);
+            awaitCaption(scenario, "External English captions");
+            awaitSpanishTrack(scenario, C.TRACK_TYPE_AUDIO);
 
             tap("Calidad actual");
             tap("180p");
             awaitVideoHeight(scenario, 180);
-            awaitPlaybackAt(scenario, 11_000, 24_000);
-            awaitCaption(scenario, "Subtítulo externo comprobado");
+            awaitPlaybackAt(scenario, 7_000, 24_000);
+            awaitCaption(scenario, "External English captions");
+            awaitSpanishTrack(scenario, C.TRACK_TYPE_AUDIO);
+
+            scenario.onActivity(activity -> activity.installSubtitle(japanese.uri(),
+                    japanese.mime(), japanese.language(), japanese.label()));
+            awaitCaption(scenario, "日本語字幕");
+            awaitSpanishTrack(scenario, C.TRACK_TYPE_AUDIO);
+            awaitVideoHeight(scenario, 180);
 
             tap("Calidad actual");
             tap("Automático");
-            awaitPlaybackAt(scenario, 11_000, 28_000);
-            awaitCaption(scenario, "Subtítulo externo comprobado");
+            awaitPlaybackAt(scenario, 7_000, 28_000);
+            awaitCaption(scenario, "日本語字幕");
+            awaitSpanishTrack(scenario, C.TRACK_TYPE_AUDIO);
         }
     }
 

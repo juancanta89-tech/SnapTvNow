@@ -545,26 +545,57 @@ public final class ExternalPlaybackActivity extends Activity {
             if (titles.isEmpty()) {
                 showSubtitleMessage("No aparecen títulos con ese nombre. Puedes usar el código de IMDb.");
             } else if (titles.size() == 1) {
-                findSubtitleTracks(titles.get(0), season, episode);
+                findSubtitleLanguages(titles.get(0), season, episode);
             } else {
                 String[] rows = new String[titles.size()];
                 for (int i = 0; i < rows.length; i++) rows[i] = titles.get(i).label();
                 controls.showMenu("Elige el título", null, rows, ExternalPlaybackControls.SELECT_ACTION,
-                        choice -> findSubtitleTracks(titles.get(choice), season, episode));
+                        choice -> findSubtitleLanguages(titles.get(choice), season, episode));
             }
         });
     }
 
-    private void findSubtitleTracks(OnlineSubtitleCatalog.Title title, int season, int episode) {
-        runSubtitleRequest("Buscando subtítulos…", () -> OnlineSubtitleCatalog.findTracks(title.id(), season, episode), tracks -> {
-            if (tracks.isEmpty()) {
-                showSubtitleMessage("OpenSubtitles no devolvió pistas para este título o episodio.");
+    private void findSubtitleLanguages(OnlineSubtitleCatalog.Title title, int season, int episode) {
+        runSubtitleRequest("Buscando idiomas disponibles…",
+                () -> OnlineSubtitleCatalog.findLanguages(title.id(), season, episode), languages -> {
+            if (languages.isEmpty()) {
+                showSubtitleMessage("OpenSubtitles no encontró subtítulos para este título o episodio.");
                 return;
             }
-            String[] rows = new String[tracks.size()];
-            for (int i = 0; i < rows.length; i++) rows[i] = tracks.get(i).label();
-            controls.showMenu("OpenSubtitles", title.label(), rows, ExternalPlaybackControls.SELECT_ACTION,
-                    choice -> downloadSubtitle(tracks.get(choice)));
+            showSubtitleLanguages(title, season, episode, languages);
+        });
+    }
+
+    private void showSubtitleLanguages(OnlineSubtitleCatalog.Title title, int season, int episode,
+                                       List<OnlineSubtitleCatalog.Language> languages) {
+        String[] rows = new String[languages.size()];
+        for (int i = 0; i < rows.length; i++) rows[i] = languages.get(i).label();
+        String detail = episode == 0 ? title.label() : title.label() + " · T" + season + " E" + episode;
+        controls.showMenu("Idioma de subtítulos", detail, rows, ExternalPlaybackControls.SELECT_ACTION,
+                choice -> findSubtitleTracks(title, season, episode, languages, languages.get(choice), 1));
+    }
+
+    private void findSubtitleTracks(OnlineSubtitleCatalog.Title title, int season, int episode,
+                                    List<OnlineSubtitleCatalog.Language> languages,
+                                    OnlineSubtitleCatalog.Language language, int page) {
+        runSubtitleRequest("Buscando subtítulos…",
+                () -> OnlineSubtitleCatalog.findTracks(title.id(), season, episode, language, page), result -> {
+            List<OnlineSubtitleCatalog.Track> tracks = result.tracks();
+            List<String> rows = new ArrayList<>();
+            rows.add("Cambiar idioma");
+            for (OnlineSubtitleCatalog.Track track : tracks) rows.add(track.label());
+            if (result.hasMore()) rows.add("Más versiones");
+            String detail = tracks.isEmpty() ? "No hay archivos disponibles para este idioma." : title.label();
+            controls.showMenu(language.label(), detail, rows.toArray(new String[0]),
+                    ExternalPlaybackControls.SELECT_ACTION, choice -> {
+                if (choice == 0) {
+                    showSubtitleLanguages(title, season, episode, languages);
+                } else if (choice <= tracks.size()) {
+                    downloadSubtitle(tracks.get(choice));
+                } else {
+                    findSubtitleTracks(title, season, episode, languages, language, page + 1);
+                }
+            });
         });
     }
 

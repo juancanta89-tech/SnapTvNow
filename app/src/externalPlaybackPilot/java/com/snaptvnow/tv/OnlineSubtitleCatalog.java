@@ -17,9 +17,11 @@ import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
+import java.text.Collator;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashSet;
+import java.util.Iterator;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
@@ -36,7 +38,11 @@ final class OnlineSubtitleCatalog {
         String label() { return year == 0 ? name : name + " · " + year; }
     }
 
+    record Language(String code, String label) {}
+
     record Track(long fileId, String language, String label) {}
+
+    record TrackPage(List<Track> tracks, boolean hasMore) {}
 
     record FileTrack(Uri uri, String mime, String language, String label) {}
 
@@ -62,12 +68,98 @@ final class OnlineSubtitleCatalog {
         return titles;
     }
 
-    static List<Track> findTracks(String id, int season, int episode) throws IOException, JSONException {
-        JSONObject arguments = new JSONObject().put("imdb_id", id).put("per_page", 30)
-                .put("languages", new JSONArray().put("es").put("ea").put("sp"))
-                .put("type", episode > 0 ? "episode" : "movie").put("foreign_parts_only", "exclude");
+    static List<Language> findLanguages(String id, int season, int episode) throws IOException, JSONException {
+        JSONObject lookup = new JSONObject().put("limit", 1);
+        if (episode > 0) {
+            JSONObject firstPage = call("search_subtitles", trackQuery(id, season, episode).put("per_page", 1), null);
+            JSONArray matches = firstPage.getJSONArray("results");
+            if (matches.length() == 0) return Collections.emptyList();
+            JSONObject match = matches.getJSONObject(0).optJSONObject("feature");
+            long featureId = match == null ? 0 : match.optLong("feature_id");
+            if (featureId <= 0) return findLanguagesInResults(id, season, episode);
+            lookup.put("type", "episode").put("feature_id", featureId);
+        } else {
+            lookup.put("type", "movie").put("imdb_id", id);
+        }
+        JSONArray features = call("search_features", lookup, null).getJSONArray("features");
+        JSONObject feature = features.optJSONObject(0);
+        List<Language> languages = readLanguages(feature == null ? null : feature.optJSONObject("subtitles_by_language"));
+        return languages.isEmpty() ? findLanguagesInResults(id, season, episode) : languages;
+    }
+
+    private static List<Language> findLanguagesInResults(String id, int season, int episode) throws IOException, JSONException {
+        JSONObject available = new JSONObject();
+        JSONObject arguments = trackQuery(id, season, episode).put("per_page", 100);
+        int totalPages;
+        int page = 1;
+        do {
+            if (Thread.currentThread().isInterrupted()) throw new IOException("Subtitle search cancelled");
+            JSONObject response = call("search_subtitles", arguments.put("page", page), null);
+            JSONArray tracks = response.getJSONArray("results");
+            for (int i = 0; i < tracks.length(); i++) {
+                JSONObject track = tracks.optJSONObject(i);
+                if (track != null) available.put(track.optString("language"), 1);
+            }
+            totalPages = response.optInt("total_pages", 1);
+        } while (++page <= Math.min(totalPages, 1000));
+        return readLanguages(available);
+    }
+
+    static List<Language> readLanguages(JSONObject counts) {
+        List<Language> languages = new ArrayList<>();
+        if (counts == null) return languages;
+        Set<String> listed = new HashSet<>();
+        for (Iterator<String> keys = counts.keys(); keys.hasNext(); ) {
+            String key = keys.next();
+            String code = key.toLowerCase(Locale.ROOT);
+            if (counts.optInt(key) > 0 && code.matches("[a-z]{2,3}(-[a-z]{2,4})?") && listed.add(code)) {
+                languages.add(new Language(code, languageName(code)));
+            }
+        }
+        Collator names = Collator.getInstance(SPANISH);
+        Collections.sort(languages, (left, right) -> {
+            int priority = Integer.compare(languagePriority(left.code()), languagePriority(right.code()));
+            return priority == 0 ? names.compare(left.label(), right.label()) : priority;
+        });
+        return languages;
+    }
+
+    private static int languagePriority(String code) {
+        return switch (code) {
+            case "es" -> 0;
+            case "ea" -> 1;
+            case "sp" -> 2;
+            case "en" -> 3;
+            default -> 4;
+        };
+    }
+
+    private static String languageName(String code) {
+        String name = switch (code) {
+            case "ea" -> "Español latino";
+            case "sp" -> "Español de España";
+            case "zh-ca" -> "Chino cantonés";
+            case "zh-cn" -> "Chino simplificado";
+            case "zh-tw" -> "Chino tradicional";
+            case "ze" -> "Chino bilingüe";
+            case "pm" -> "Portugués de Mozambique";
+            default -> Locale.forLanguageTag(code).getDisplayName(SPANISH);
+        };
+        return name.isEmpty() ? code : Character.toUpperCase(name.charAt(0)) + name.substring(1);
+    }
+
+    static TrackPage findTracks(String id, int season, int episode, Language language, int page)
+            throws IOException, JSONException {
+        JSONObject arguments = trackQuery(id, season, episode).put("per_page", 30).put("page", page)
+                .put("languages", new JSONArray().put(language.code()));
+        JSONObject response = call("search_subtitles", arguments, null);
+        return new TrackPage(readTracks(response), page < response.optInt("total_pages", 1));
+    }
+
+    private static JSONObject trackQuery(String id, int season, int episode) throws JSONException {
+        JSONObject arguments = new JSONObject().put("imdb_id", id).put("type", episode > 0 ? "episode" : "movie");
         if (episode > 0) arguments.put("season_number", season).put("episode_number", episode);
-        return readTracks(call("search_subtitles", arguments, null));
+        return arguments;
     }
 
     static List<Track> readTracks(JSONObject response) throws JSONException {
@@ -79,13 +171,20 @@ final class OnlineSubtitleCatalog {
             if (entry == null) continue;
             long id = entry.optLong("file_id");
             if (id <= 0 || !listed.add(id)) continue;
-            String name = switch (entry.optString("language")) {
-                case "ea" -> "Español latino";
-                case "sp" -> "Español de España";
-                default -> "Español";
+            String code = entry.optString("language").toLowerCase(Locale.ROOT);
+            String tag = switch (code) {
+                case "ea" -> "es-419";
+                case "sp" -> "es-ES";
+                case "pm" -> "pt-MZ";
+                case "zh-ca" -> "yue";
+                case "ze" -> "zh";
+                default -> Locale.forLanguageTag(code).toLanguageTag();
             };
             String detail = entry.optString("release").replace('\n', ' ').trim();
-            tracks.add(new Track(id, "es", name + " · " + (detail.isEmpty() ? "Versión " + (i + 1) : detail)));
+            if (detail.isEmpty()) detail = "Versión " + (i + 1);
+            if (entry.optBoolean("foreign_parts_only")) detail += " · Solo diálogos en otro idioma";
+            if (entry.optBoolean("hearing_impaired")) detail += " · Incluye sonidos (CC)";
+            tracks.add(new Track(id, tag, languageName(code) + " · " + detail));
         }
         return tracks;
     }
