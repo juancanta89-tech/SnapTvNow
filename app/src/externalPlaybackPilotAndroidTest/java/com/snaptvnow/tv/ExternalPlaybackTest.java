@@ -208,7 +208,7 @@ public final class ExternalPlaybackTest {
             await("Buscar en OpenSubtitles");
             tap("Cancelar");
             tap("Idioma del audio");
-            tap("español ·");
+            tap("español");
             awaitSpanishTrack(scenario, C.TRACK_TYPE_AUDIO);
             scenario.onActivity(activity -> activity.playbackPlayer().seekTo(8_000));
             awaitPlaybackAt(scenario, 8_000, 10_000);
@@ -356,7 +356,18 @@ public final class ExternalPlaybackTest {
             if (found != null) return found;
             SystemClock.sleep(110);
         }
-        throw new AssertionError("Missing visible control: " + text);
+        java.util.List<String> visible = new java.util.ArrayList<>();
+        collectVisibleLabels(instrumentation.getUiAutomation().getRootInActiveWindow(), visible);
+        throw new AssertionError("Missing visible control: " + text + "; visible labels: " + visible);
+    }
+
+    private void collectVisibleLabels(AccessibilityNodeInfo node, java.util.List<String> labels) {
+        if (node == null || labels.size() >= 35) return;
+        if (node.isVisibleToUser()) {
+            CharSequence label = node.getContentDescription() == null ? node.getText() : node.getContentDescription();
+            if (label != null && label.length() > 0) labels.add(label.toString());
+        }
+        for (int i = 0; i < node.getChildCount(); i++) collectVisibleLabels(node.getChild(i), labels);
     }
 
     private AccessibilityNodeInfo find(AccessibilityNodeInfo node, String label) {
