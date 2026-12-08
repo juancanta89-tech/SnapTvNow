@@ -107,12 +107,27 @@ public final class ExternalPlaybackTest {
             await("Reproducir");
             tap("Reproducir");
             awaitVideoHeight(scenario, 360);
-            tap("Pausar");
+            tap("Adelantar 10 segundos");
+            tap("Adelantar 10 segundos");
+            await("0:20");
             tap("Calidad actual");
+            long[] switchPosition = {0};
+            scenario.onActivity(activity -> {
+                Player playing = activity.playbackPlayer();
+                assertTrue("The user was playing this video", playing.getPlayWhenReady());
+                switchPosition[0] = playing.getCurrentPosition();
+                assertTrue("Switch near the end of the fixture", switchPosition[0] >= 19_000);
+            });
             tap("180p");
-            await("Reproducir");
-            tap("Reproducir");
             awaitVideoHeight(scenario, 180);
+            await("Pausar");
+            scenario.onActivity(activity -> {
+                Player resumed = activity.playbackPlayer();
+                long resumedPosition = resumed.getCurrentPosition();
+                assertTrue("Playback remained active after changing quality", resumed.getPlayWhenReady());
+                assertTrue("Resume near the position at which quality was changed: " + resumedPosition,
+                        resumedPosition >= switchPosition[0] - 1_000 && resumedPosition <= switchPosition[0] + 5_000);
+            });
         }
     }
 
