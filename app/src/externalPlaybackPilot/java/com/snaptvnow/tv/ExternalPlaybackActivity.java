@@ -116,6 +116,7 @@ public final class ExternalPlaybackActivity extends Activity {
         playerView.setUseController(false);
         playerView.setResizeMode(screenFit);
         playerView.setFocusable(true);
+        playerView.setContentDescription("Video");
         playerView.setOnClickListener(view -> controls.toggleControls(false));
         stage.addView(playerView, new FrameLayout.LayoutParams(-1, -1));
 
@@ -507,6 +508,10 @@ public final class ExternalPlaybackActivity extends Activity {
     @Override protected void onStop() {
         super.onStop();
         releasePlayer();
+    }
+
+    Player playbackPlayer() {
+        return player;
     }
 
     private void rememberPlayback() {

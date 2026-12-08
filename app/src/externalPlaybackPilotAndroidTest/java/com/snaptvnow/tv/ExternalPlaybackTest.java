@@ -12,6 +12,9 @@ import android.os.SystemClock;
 import android.view.accessibility.AccessibilityNodeInfo;
 
 import androidx.core.content.FileProvider;
+import androidx.media3.common.C;
+import androidx.media3.common.Player;
+import androidx.media3.common.Tracks;
 import androidx.test.core.app.ActivityScenario;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
 import androidx.test.platform.app.InstrumentationRegistry;
@@ -63,9 +66,11 @@ public final class ExternalPlaybackTest {
             await("0:00");
             tap("Idioma del audio");
             tap("español · Mono");
+            awaitSpanishTrack(scenario, C.TRACK_TYPE_AUDIO);
             tap("Subtítulos");
             tap("Elegir pista o desactivar");
             tap("español");
+            awaitSpanishTrack(scenario, C.TRACK_TYPE_TEXT);
             tap("Sincronización");
             tap("Ajustar audio");
             tap("Retrasar");
@@ -89,6 +94,11 @@ public final class ExternalPlaybackTest {
             tap("Pausar");
             tap("Calidad actual");
             await("360p");
+            tap("360p");
+            tap("Reproducir");
+            await("Calidad actual 360p");
+            tap("Pausar");
+            tap("Calidad actual");
             tap("180p");
             tap("Reproducir");
             await("Calidad actual 180p");
@@ -100,6 +110,26 @@ public final class ExternalPlaybackTest {
                 .setDataAndType(FileProvider.getUriForFile(target, target.getPackageName() + ".updates",
                         new File(fixture, file)), type).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
         return ActivityScenario.launch(intent);
+    }
+
+    private void awaitSpanishTrack(ActivityScenario<ExternalPlaybackActivity> scenario, int type) {
+        long deadline = SystemClock.uptimeMillis() + 10_000;
+        boolean[] selected = {false};
+        while (SystemClock.uptimeMillis() < deadline && !selected[0]) {
+            scenario.onActivity(activity -> {
+                Player player = activity.playbackPlayer();
+                for (Tracks.Group group : player.getCurrentTracks().getGroups()) {
+                    if (group.getType() != type) continue;
+                    for (int index = 0; index < group.length; index++) {
+                        String tag = group.getTrackFormat(index).language;
+                        if (group.isTrackSelected(index) && tag != null
+                                && (tag.equals("spa") || tag.equals("es") || tag.startsWith("es-"))) selected[0] = true;
+                    }
+                }
+            });
+            if (!selected[0]) SystemClock.sleep(100);
+        }
+        assertTrue("Spanish track must reach the player (type " + type + ")", selected[0]);
     }
 
     private void tap(String text) {

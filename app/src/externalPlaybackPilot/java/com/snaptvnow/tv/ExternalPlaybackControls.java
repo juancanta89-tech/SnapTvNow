@@ -10,7 +10,6 @@ import android.view.Gravity;
 import android.view.KeyEvent;
 import android.view.View;
 import android.widget.Button;
-import android.widget.HorizontalScrollView;
 import android.widget.LinearLayout;
 import android.widget.SeekBar;
 import android.widget.TextView;
@@ -99,23 +98,27 @@ final class ExternalPlaybackControls extends LinearLayout implements Player.List
         timeline.addView(durationText);
         addView(timeline, new LayoutParams(-1, -2));
 
-        HorizontalScrollView scroll = new HorizontalScrollView(context);
-        scroll.setHorizontalScrollBarEnabled(false);
-        scroll.setFocusable(false);
-        LinearLayout row = new LinearLayout(context);
-        row.setGravity(Gravity.CENTER_VERTICAL);
-        scroll.addView(row);
-        addView(scroll, new LayoutParams(-1, -2));
-        rewind = addButton(row, "−10 s", "Retroceder 10 segundos", () -> player.seekBack());
-        playPause = addButton(row, "Pausa", "Pausar", this::togglePlayback);
-        forward = addButton(row, "+10 s", "Adelantar 10 segundos", () -> player.seekForward());
-        quality = addButton(row, "Calidad", "Calidad", () -> showTrackMenu(C.TRACK_TYPE_VIDEO));
-        addButton(row, "Audio", "Idioma del audio", () -> showTrackMenu(C.TRACK_TYPE_AUDIO));
-        addButton(row, "CC", "Subtítulos", subtitles);
-        addButton(row, "Sinc.", "Sincronización", sync);
-        speed = addButton(row, "1×", "Velocidad", this::showSpeedMenu);
-        addButton(row, "Pantalla", "Pantalla", screen);
-        addButton(row, "Salir", "Salir del reproductor", close);
+        LinearLayout transport = addControlRow();
+        rewind = addButton(transport, "−10 s", "Retroceder 10 segundos", () -> player.seekBack());
+        playPause = addButton(transport, "Pausa", "Pausar", this::togglePlayback);
+        forward = addButton(transport, "+10 s", "Adelantar 10 segundos", () -> player.seekForward());
+        addButton(transport, "Audio", "Idioma del audio", () -> showTrackMenu(C.TRACK_TYPE_AUDIO));
+        addButton(transport, "CC", "Subtítulos", subtitles);
+
+        LinearLayout settings = addControlRow();
+        quality = addButton(settings, "Calidad", "Calidad", () -> showTrackMenu(C.TRACK_TYPE_VIDEO));
+        addButton(settings, "Sinc.", "Sincronización", sync);
+        speed = addButton(settings, "1×", "Velocidad", this::showSpeedMenu);
+        addButton(settings, "Pantalla", "Pantalla", screen);
+        addButton(settings, "Salir", "Salir del reproductor", close);
+    }
+
+    private LinearLayout addControlRow() {
+        LinearLayout row = new LinearLayout(getContext());
+        LayoutParams layout = new LayoutParams(-1, -2);
+        layout.topMargin = dp(4);
+        addView(row, layout);
+        return row;
     }
 
     private TextView timeLabel() {
@@ -133,9 +136,10 @@ final class ExternalPlaybackControls extends LinearLayout implements Player.List
         button.setContentDescription(description);
         button.setAllCaps(false);
         button.setTextSize(13);
-        button.setMinimumWidth(dp(48));
-        button.setMinWidth(dp(48));
-        button.setPadding(dp(10), 0, dp(10), 0);
+        button.setMinimumWidth(0);
+        button.setMinWidth(0);
+        button.setPadding(dp(2), 0, dp(2), 0);
+        button.setMaxLines(1);
         button.setTextColor(new ColorStateList(new int[][]{{android.R.attr.state_focused}, {}},
                 new int[]{0xFF0B2632, Color.WHITE}));
         StateListDrawable states = new StateListDrawable();
@@ -148,8 +152,8 @@ final class ExternalPlaybackControls extends LinearLayout implements Player.List
             if (player != null) action.run();
             scheduleHide();
         });
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-2, dp(46));
-        lp.setMarginEnd(dp(6));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, dp(48), 1);
+        if (row.getChildCount() > 0) lp.setMarginStart(dp(4));
         row.addView(button, lp);
         return button;
     }
