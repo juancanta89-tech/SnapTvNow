@@ -36,7 +36,7 @@ final class ExternalPlaybackControls extends LinearLayout implements Player.List
     private static final Locale SPANISH = Locale.forLanguageTag("es");
     private static final int ACCENT = 0xFF54E5D5;
     private final PlayerView video;
-    private final QualityChange rebufferVideo;
+    private final Runnable rebufferVideo;
     private List<HlsMultivariantPlaylist.Variant> hlsVariants;
     private int hlsSelection = C.INDEX_UNSET;
     private final SeekBar progress;
@@ -59,7 +59,7 @@ final class ExternalPlaybackControls extends LinearLayout implements Player.List
     private AlertDialog openDialog;
 
     ExternalPlaybackControls(Context context, PlayerView video, Runnable subtitles,
-            Runnable sync, Runnable screen, Runnable close, QualityChange rebufferVideo) {
+            Runnable sync, Runnable screen, Runnable close, Runnable rebufferVideo) {
         super(context);
         this.video = video;
         this.rebufferVideo = rebufferVideo;
@@ -331,7 +331,7 @@ final class ExternalPlaybackControls extends LinearLayout implements Player.List
                         TrackSelectionParameters updated = choice.build();
                         if (!updated.equals(player.getTrackSelectionParameters())) {
                             player.setTrackSelectionParameters(updated);
-                            if (type == C.TRACK_TYPE_VIDEO) rebufferVideo.reload(false);
+                            if (type == C.TRACK_TYPE_VIDEO) rebufferVideo.run();
                         }
                     }
                     dialog.dismiss();
@@ -369,15 +369,11 @@ final class ExternalPlaybackControls extends LinearLayout implements Player.List
                         hlsSelection = variant;
                         player.setTrackSelectionParameters(player.getTrackSelectionParameters().buildUpon()
                                 .clearOverridesOfType(C.TRACK_TYPE_VIDEO).build());
-                        rebufferVideo.reload(true);
+                        rebufferVideo.run();
                     }
                     dialog.dismiss();
                 }).setNegativeButton("Cerrar", null));
         return true;
-    }
-
-    interface QualityChange {
-        void reload(boolean hls);
     }
 
     private String trackLabel(Format format, int type, int ordinal) {

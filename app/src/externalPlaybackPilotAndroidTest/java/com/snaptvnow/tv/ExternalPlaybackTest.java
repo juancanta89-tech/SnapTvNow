@@ -95,11 +95,13 @@ public final class ExternalPlaybackTest {
             tap("Calidad actual");
             await("360p");
             tap("360p");
+            await("Reproducir");
             tap("Reproducir");
             awaitVideoHeight(scenario, 360);
             tap("Pausar");
             tap("Calidad actual");
             tap("180p");
+            await("Reproducir");
             tap("Reproducir");
             awaitVideoHeight(scenario, 180);
         }
@@ -116,10 +118,18 @@ public final class ExternalPlaybackTest {
         long deadline = SystemClock.uptimeMillis() + 12_000;
         int[] rendered = {0};
         int[] chosen = {0};
+        long[] position = {0};
+        String[] manifest = {""};
         while (SystemClock.uptimeMillis() < deadline) {
             scenario.onActivity(activity -> {
                 Player player = activity.playbackPlayer();
+                if (player == null) return;
                 rendered[0] = player.getVideoSize().height;
+                position[0] = player.getCurrentPosition();
+                if (player.getCurrentManifest() instanceof androidx.media3.exoplayer.hls.HlsManifest hls) {
+                    manifest[0] = " variants=" + hls.multivariantPlaylist.variants.size()
+                            + ":" + hls.multivariantPlaylist.variants.get(0).format.height;
+                }
                 for (Tracks.Group group : player.getCurrentTracks().getGroups()) {
                     if (group.getType() != C.TRACK_TYPE_VIDEO) continue;
                     for (int index = 0; index < group.length; index++) {
@@ -130,7 +140,7 @@ public final class ExternalPlaybackTest {
             if (rendered[0] == expected && chosen[0] == expected) return;
             SystemClock.sleep(100);
         }
-        throw new AssertionError("Expected " + expected + "p; selected " + chosen[0] + "p, rendered " + rendered[0] + "p");
+        throw new AssertionError("Expected " + expected + "p; selected " + chosen[0] + "p, rendered " + rendered[0] + "p, at " + position[0] + manifest[0]);
     }
 
     private void awaitSpanishTrack(ActivityScenario<ExternalPlaybackActivity> scenario, int type) {

@@ -255,14 +255,11 @@ public final class ExternalPlaybackActivity extends Activity {
         }
     }
 
-    private void reloadSelectedQuality(boolean hls) {
-        MediaItem item = player.getCurrentMediaItem();
-        if (item == null) return;
-        long resumeAt = player.isCurrentMediaItemSeekable() ? player.getCurrentPosition() : C.TIME_UNSET;
-        if (hls) item = applyHlsQuality(item);
-        // A seek inside the existing buffer can keep video in the previous quality.
-        player.setMediaItem(item, resumeAt);
-        player.prepare();
+    private void reloadSelectedQuality() {
+        boolean seekable = player.isCurrentMediaItemSeekable();
+        releasePlayer();
+        if (!seekable) position = C.TIME_UNSET;
+        startPlayback();
     }
 
     private MediaItem applyHlsQuality(MediaItem item) {
