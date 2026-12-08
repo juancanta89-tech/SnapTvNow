@@ -28,11 +28,14 @@ import androidx.media3.common.MediaItem;
 import androidx.media3.common.MimeTypes;
 import androidx.media3.common.PlaybackException;
 import androidx.media3.common.Player;
+import androidx.media3.common.StreamKey;
 import androidx.media3.common.TrackSelectionOverride;
 import androidx.media3.common.TrackSelectionParameters;
 import androidx.media3.common.Tracks;
 import androidx.media3.common.util.UnstableApi;
 import androidx.media3.exoplayer.ExoPlayer;
+import androidx.media3.exoplayer.hls.HlsManifest;
+import androidx.media3.exoplayer.hls.playlist.HlsMultivariantPlaylist;
 import androidx.media3.ui.AspectRatioFrameLayout;
 import androidx.media3.ui.CaptionStyleCompat;
 import androidx.media3.ui.PlayerView;
@@ -40,7 +43,9 @@ import androidx.media3.ui.SubtitleView;
 
 import java.io.File;
 import java.io.IOException;
+import java.util.ArrayList;
 import java.util.Collections;
+import java.util.List;
 import java.util.Locale;
 
 @UnstableApi
@@ -54,6 +59,7 @@ public final class ExternalPlaybackActivity extends Activity {
     private static final float[] CAPTION_POSITIONS = {.06f, .15f, .24f};
 
     private ExoPlayer player;
+    private HlsMultivariantPlaylist originalPlaylist;
     private PlayerView playerView;
     private ExternalPlaybackControls controls;
     private ExternalPlaybackTiming timing;
@@ -201,6 +207,13 @@ public final class ExternalPlaybackActivity extends Activity {
                     }
                 }
 
+                @Override public void onTimelineChanged(androidx.media3.common.Timeline timeline, int reason) {
+                    Object manifest = player.getCurrentManifest();
+                    if (controls.selectedHlsQuality() == C.INDEX_UNSET && manifest instanceof HlsManifest hls) {
+                        originalPlaylist = hls.multivariantPlaylist;
+                    }
+                }
+
                 @Override public void onTracksChanged(Tracks tracks) {
                     if (!enableImportedSubtitle) return;
                     for (Tracks.Group group : tracks.getGroups()) {
@@ -233,7 +246,7 @@ public final class ExternalPlaybackActivity extends Activity {
                         .setId("local-subtitles").setLabel("Archivo elegido").setMimeType(subtitleMime)
                         .setSelectionFlags(C.SELECTION_FLAG_DEFAULT).build()));
             }
-            player.setMediaItem(item.build(), position);
+            player.setMediaItem(applyHlsQuality(item.build()), position);
             player.setPlayWhenReady(resumePlaying);
             player.prepare();
         } catch (RuntimeException rejectedSource) {
@@ -242,13 +255,29 @@ public final class ExternalPlaybackActivity extends Activity {
         }
     }
 
-    private void reloadSelectedQuality() {
+    private void reloadSelectedQuality(boolean hls) {
         MediaItem item = player.getCurrentMediaItem();
         if (item == null) return;
         long resumeAt = player.isCurrentMediaItemSeekable() ? player.getCurrentPosition() : C.TIME_UNSET;
-        // A seek within the existing buffer can keep minutes of video in the old quality.
+        if (hls) item = applyHlsQuality(item);
+        // A seek inside the existing buffer can keep video in the previous quality.
         player.setMediaItem(item, resumeAt);
         player.prepare();
+    }
+
+    private MediaItem applyHlsQuality(MediaItem item) {
+        if (originalPlaylist == null) return item;
+        int variant = controls.selectedHlsQuality();
+        if (variant == C.INDEX_UNSET) return item.buildUpon().setStreamKeys(Collections.emptyList()).build();
+        List<StreamKey> keys = new ArrayList<>();
+        keys.add(new StreamKey(HlsMultivariantPlaylist.GROUP_INDEX_VARIANT, variant));
+        for (int index = 0; index < originalPlaylist.audios.size(); index++) {
+            keys.add(new StreamKey(HlsMultivariantPlaylist.GROUP_INDEX_AUDIO, index));
+        }
+        for (int index = 0; index < originalPlaylist.subtitles.size(); index++) {
+            keys.add(new StreamKey(HlsMultivariantPlaylist.GROUP_INDEX_SUBTITLE, index));
+        }
+        return item.buildUpon().setStreamKeys(keys).build();
     }
 
     private void showSubtitleMenu() {

@@ -17,6 +17,8 @@ import android.widget.TextView;
 import androidx.media3.common.C;
 import androidx.media3.common.Format;
 import androidx.media3.common.Player;
+import androidx.media3.exoplayer.hls.HlsManifest;
+import androidx.media3.exoplayer.hls.playlist.HlsMultivariantPlaylist;
 import androidx.media3.common.TrackSelectionOverride;
 import androidx.media3.common.TrackSelectionParameters;
 import androidx.media3.common.Tracks;
@@ -34,7 +36,9 @@ final class ExternalPlaybackControls extends LinearLayout implements Player.List
     private static final Locale SPANISH = Locale.forLanguageTag("es");
     private static final int ACCENT = 0xFF54E5D5;
     private final PlayerView video;
-    private final Runnable rebufferVideo;
+    private final QualityChange rebufferVideo;
+    private List<HlsMultivariantPlaylist.Variant> hlsVariants;
+    private int hlsSelection = C.INDEX_UNSET;
     private final SeekBar progress;
     private final TextView positionText;
     private final TextView durationText;
@@ -55,7 +59,7 @@ final class ExternalPlaybackControls extends LinearLayout implements Player.List
     private AlertDialog openDialog;
 
     ExternalPlaybackControls(Context context, PlayerView video, Runnable subtitles,
-            Runnable sync, Runnable screen, Runnable close, Runnable rebufferVideo) {
+            Runnable sync, Runnable screen, Runnable close, QualityChange rebufferVideo) {
         super(context);
         this.video = video;
         this.rebufferVideo = rebufferVideo;
@@ -270,6 +274,7 @@ final class ExternalPlaybackControls extends LinearLayout implements Player.List
 
     void showTrackMenu(int type) {
         if (player == null) return;
+        if (type == C.TRACK_TYPE_VIDEO && showHlsQualityMenu()) return;
         Player menuPlayer = player;
         TrackSelectionParameters settings = menuPlayer.getTrackSelectionParameters();
         List<TrackChoice> tracks = new ArrayList<>();
@@ -326,11 +331,53 @@ final class ExternalPlaybackControls extends LinearLayout implements Player.List
                         TrackSelectionParameters updated = choice.build();
                         if (!updated.equals(player.getTrackSelectionParameters())) {
                             player.setTrackSelectionParameters(updated);
-                            if (type == C.TRACK_TYPE_VIDEO) rebufferVideo.run();
+                            if (type == C.TRACK_TYPE_VIDEO) rebufferVideo.reload(false);
                         }
                     }
                     dialog.dismiss();
                 }).setNegativeButton("Cerrar", null));
+    }
+
+    int selectedHlsQuality() {
+        return hlsSelection;
+    }
+
+    private boolean showHlsQualityMenu() {
+        Object manifest = player.getCurrentManifest();
+        if (hlsSelection == C.INDEX_UNSET && manifest instanceof HlsManifest hls) {
+            hlsVariants = hls.multivariantPlaylist.variants;
+        }
+        if (hlsVariants == null || hlsVariants.size() < 2) return false;
+        List<Integer> indices = new ArrayList<>();
+        for (int index = 0; index < hlsVariants.size(); index++) {
+            if (hlsVariants.get(index).format.height > 0) indices.add(index);
+        }
+        if (indices.size() < 2) return false;
+        Collections.sort(indices, (first, second) -> Integer.compare(hlsVariants.get(second).format.height,
+                hlsVariants.get(first).format.height));
+        List<String> names = new ArrayList<>();
+        names.add("Automático");
+        int checked = 0;
+        for (int index : indices) {
+            names.add(trackLabel(hlsVariants.get(index).format, C.TRACK_TYPE_VIDEO, index + 1));
+            if (hlsSelection == index) checked = names.size() - 1;
+        }
+        showDialog(new AlertDialog.Builder(getContext()).setTitle("Calidad de imagen")
+                .setSingleChoiceItems(names.toArray(new String[0]), checked, (dialog, which) -> {
+                    int variant = which == 0 ? C.INDEX_UNSET : indices.get(which - 1);
+                    if (variant != hlsSelection && player != null) {
+                        hlsSelection = variant;
+                        player.setTrackSelectionParameters(player.getTrackSelectionParameters().buildUpon()
+                                .clearOverridesOfType(C.TRACK_TYPE_VIDEO).build());
+                        rebufferVideo.reload(true);
+                    }
+                    dialog.dismiss();
+                }).setNegativeButton("Cerrar", null));
+        return true;
+    }
+
+    interface QualityChange {
+        void reload(boolean hls);
     }
 
     private String trackLabel(Format format, int type, int ordinal) {
