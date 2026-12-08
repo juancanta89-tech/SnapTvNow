@@ -196,19 +196,33 @@ public final class ExternalPlaybackTest {
             scenario.onActivity(activity -> activity.installSubtitle(subtitle.uri(),
                     subtitle.mime(), subtitle.language(), subtitle.label()));
             awaitPlaybackAt(scenario, 11_000, 17_000);
-            awaitSpanishTrack(scenario, C.TRACK_TYPE_TEXT);
-            long deadline = SystemClock.uptimeMillis() + 5_000;
-            boolean[] visible = {false};
-            while (!visible[0] && SystemClock.uptimeMillis() < deadline) {
-                scenario.onActivity(activity -> {
-                    for (androidx.media3.common.text.Cue cue : activity.playbackPlayer().getCurrentCues().cues) {
-                        if (cue.text != null && "Subtítulo externo comprobado".contentEquals(cue.text)) visible[0] = true;
-                    }
-                });
-                if (!visible[0]) SystemClock.sleep(100);
-            }
-            assertTrue("The imported caption is rendered", visible[0]);
+            awaitCaption(scenario, "Subtítulo externo comprobado");
+
+            tap("Calidad actual");
+            tap("180p");
+            awaitVideoHeight(scenario, 180);
+            awaitPlaybackAt(scenario, 11_000, 24_000);
+            awaitCaption(scenario, "Subtítulo externo comprobado");
+
+            tap("Calidad actual");
+            tap("Automático");
+            awaitPlaybackAt(scenario, 11_000, 28_000);
+            awaitCaption(scenario, "Subtítulo externo comprobado");
         }
+    }
+
+    private void awaitCaption(ActivityScenario<ExternalPlaybackActivity> scenario, String expected) {
+        long deadline = SystemClock.uptimeMillis() + 5_000;
+        boolean[] visible = {false};
+        while (!visible[0] && SystemClock.uptimeMillis() < deadline) {
+            scenario.onActivity(activity -> {
+                for (androidx.media3.common.text.Cue cue : activity.playbackPlayer().getCurrentCues().cues) {
+                    if (cue.text != null && expected.contentEquals(cue.text)) visible[0] = true;
+                }
+            });
+            if (!visible[0]) SystemClock.sleep(100);
+        }
+        assertTrue("The imported caption is rendered", visible[0]);
     }
 
     private ActivityScenario<ExternalPlaybackActivity> open(String file, String type) {
