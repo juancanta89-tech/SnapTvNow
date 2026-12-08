@@ -27,6 +27,7 @@ import androidx.core.view.ViewCompat;
 import androidx.core.view.WindowInsetsCompat;
 import androidx.core.view.WindowCompat;
 import androidx.media3.common.C;
+import androidx.media3.common.Format;
 import androidx.media3.common.MediaItem;
 import androidx.media3.common.MimeTypes;
 import androidx.media3.common.PlaybackException;
@@ -51,6 +52,7 @@ import java.util.Collections;
 import java.util.List;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.Objects;
 import java.util.concurrent.Callable;
 import java.util.function.Consumer;
 import java.util.Locale;
@@ -258,6 +260,8 @@ public final class ExternalPlaybackActivity extends Activity {
             playerView.setPlayer(player);
             controls.setPlayer(player);
             player.addListener(new Player.Listener() {
+                private TrackSelectionParameters restoredTracks = selectedTracks;
+
                 @Override public void onPlaybackStateChanged(int state) {
                     if (state == Player.STATE_READY) {
                         if (previousLink != null && linkDuration > 0 && player.getDuration() > 0
@@ -290,15 +294,26 @@ public final class ExternalPlaybackActivity extends Activity {
                 }
 
                 @Override public void onTracksChanged(Tracks tracks) {
-                    if (!enableImportedSubtitle) return;
+                    TrackSelectionParameters.Builder selection = player.getTrackSelectionParameters().buildUpon();
+                    if (restoredTracks != null && !tracks.getGroups().isEmpty()) {
+                        TrackSelectionParameters saved = restoredTracks;
+                        restoredTracks = null;
+                        restoreTrackOverride(tracks, saved, C.TRACK_TYPE_AUDIO, selection);
+                        if (!enableImportedSubtitle) restoreTrackOverride(tracks, saved, C.TRACK_TYPE_TEXT, selection);
+                    }
+                    if (enableImportedSubtitle) selectImportedSubtitle(tracks, selection);
+                    TrackSelectionParameters updated = selection.build();
+                    if (!updated.equals(player.getTrackSelectionParameters())) player.setTrackSelectionParameters(updated);
+                }
+
+                private void selectImportedSubtitle(Tracks tracks, TrackSelectionParameters.Builder selection) {
                     for (Tracks.Group group : tracks.getGroups()) {
                         if (group.getType() != C.TRACK_TYPE_TEXT) continue;
                         for (int index = 0; index < group.length; index++) {
                             if (group.isTrackSupported(index) && "local-subtitles".equals(group.getTrackFormat(index).id)) {
                                 enableImportedSubtitle = false;
-                                player.setTrackSelectionParameters(player.getTrackSelectionParameters().buildUpon()
-                                        .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
-                                        .setOverrideForType(new TrackSelectionOverride(group.getMediaTrackGroup(), index)).build());
+                                selection.setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
+                                        .setOverrideForType(new TrackSelectionOverride(group.getMediaTrackGroup(), index));
                                 return;
                             }
                         }
@@ -340,6 +355,34 @@ public final class ExternalPlaybackActivity extends Activity {
             releasePlayer();
             showNotice("SNAPTVNOW no pudo abrir el video.", false);
         }
+    }
+
+    private void restoreTrackOverride(Tracks tracks, TrackSelectionParameters saved, int type,
+                                      TrackSelectionParameters.Builder selection) {
+        for (TrackSelectionOverride override : saved.overrides.values()) {
+            if (override.getType() != type || override.trackIndices.size() != 1) continue;
+            // Attaching an external subtitle may change Media3's track group IDs.
+            Format original = override.mediaTrackGroup.getFormat(override.trackIndices.get(0));
+            for (Tracks.Group group : tracks.getGroups()) {
+                if (group.getType() != type) continue;
+                for (int index = 0; index < group.length; index++) {
+                    if (group.isTrackSupported(index) && sameTrack(original, group.getTrackFormat(index))) {
+                        selection.setOverrideForType(new TrackSelectionOverride(group.getMediaTrackGroup(), index));
+                        return;
+                    }
+                }
+            }
+        }
+    }
+
+    private boolean sameTrack(Format left, Format right) {
+        if (left.equals(right)) return true;
+        return Objects.equals(left.id, right.id)
+                && Objects.equals(left.language, right.language)
+                && Objects.equals(left.label, right.label)
+                && Objects.equals(left.sampleMimeType, right.sampleMimeType)
+                && left.roleFlags == right.roleFlags
+                && left.channelCount == right.channelCount;
     }
 
     private void showQuality() {
