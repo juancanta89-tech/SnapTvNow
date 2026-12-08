@@ -170,7 +170,7 @@ public final class ExternalPlaybackTest {
         assertTrue("Use distinct provider file IDs and identify Latin American Spanish",
                 rows.size() == 2 && rows.get(0).fileId() == 4508179 && rows.get(1).label().startsWith("Español latino"));
         String authorization = "{\"id\":1,\"result\":{\"isError\":true,\"content\":["
-                + "{\"type\":\"text\",\"text\":\"This server needs your OpenSubtitles login\"}]}}";
+                + "{\"type\":\"text\",\"text\":\"Access denied (403): The API key is invalid or not allowed to use this service\"}]}}";
         try {
             OnlineSubtitleCatalog.readReply(authorization, "application/json");
             throw new AssertionError("HTTP success must not hide a download authorization error");

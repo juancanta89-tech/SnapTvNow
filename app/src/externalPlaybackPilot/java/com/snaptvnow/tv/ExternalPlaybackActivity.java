@@ -591,6 +591,8 @@ public final class ExternalPlaybackActivity extends Activity {
         form.setPadding(dp(22), dp(8), dp(22), 0);
         EditText key = subtitleField("Clave API de OpenSubtitles", false);
         key.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        key.setImeOptions(android.view.inputmethod.EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING);
+        if (Build.VERSION.SDK_INT >= 26) key.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO);
         key.setSaveEnabled(false);
         form.addView(key);
         AlertDialog dialog = new AlertDialog.Builder(this).setTitle("Autorizar descargas")

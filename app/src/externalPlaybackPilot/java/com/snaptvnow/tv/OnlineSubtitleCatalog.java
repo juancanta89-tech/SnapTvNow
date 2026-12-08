@@ -182,7 +182,7 @@ final class OnlineSubtitleCatalog {
             JSONArray errors = result.optJSONArray("content");
             JSONObject first = errors == null ? null : errors.optJSONObject(0);
             String message = first == null ? "" : first.optString("text").toLowerCase(Locale.ROOT);
-            if (message.contains("needs your opensubtitles login") || message.contains("invalid api key")
+            if (message.contains("needs your opensubtitles login") || message.contains("api key is invalid")
                     || message.contains("invalid credentials") || message.contains("unauthorized")) {
                 throw new DownloadAuthorizationRequired();
             }
