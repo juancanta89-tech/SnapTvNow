@@ -1,0 +1,34 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+out="${1:-app/build/pilot-fixture}"
+mkdir -p "$out"
+cat > "$out/fixture.srt" <<'SRT'
+1
+00:00:00,000 --> 00:00:30,000
+Subtitles test
+SRT
+ffmpeg -hide_banner -loglevel error -y -threads 2 \
+  -f lavfi -i 'testsrc2=size=320x180:rate=24' \
+  -f lavfi -i 'sine=frequency=440:sample_rate=48000' \
+  -f lavfi -i 'sine=frequency=660:sample_rate=48000' \
+  -i "$out/fixture.srt" -map 0:v -map 1:a -map 2:a -map 3:s \
+  -c:v libx264 -threads:v 2 -preset ultrafast -pix_fmt yuv420p -c:a aac -c:s srt -t 30 \
+  -metadata:s:a:0 language=eng -metadata:s:a:1 language=spa -metadata:s:s:0 language=spa \
+  "$out/pistas.mkv"
+for height in 180 360; do
+  width=$((height * 16 / 9))
+  ffmpeg -hide_banner -loglevel error -y -threads 2 \
+    -i "$out/pistas.mkv" -vf "scale=$width:$height" -map 0:v -map 0:a:0 \
+    -c:v libx264 -threads:v 2 -preset ultrafast -pix_fmt yuv420p -g 48 -sc_threshold 0 -c:a aac \
+    -f hls -hls_time 2 -hls_list_size 0 -hls_playlist_type vod \
+    -hls_segment_filename "$out/${height}_%02d.ts" "$out/$height.m3u8"
+done
+cat > "$out/master.m3u8" <<'HLS'
+#EXTM3U
+#EXT-X-VERSION:3
+#EXT-X-STREAM-INF:BANDWIDTH=300000,RESOLUTION=320x180
+180.m3u8
+#EXT-X-STREAM-INF:BANDWIDTH=900000,RESOLUTION=640x360
+360.m3u8
+HLS

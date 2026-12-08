@@ -1,0 +1,137 @@
+package com.snaptvnow.tv;
+
+import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertTrue;
+
+import android.app.Instrumentation;
+import android.content.Context;
+import android.content.Intent;
+import android.graphics.Bitmap;
+import android.graphics.Rect;
+import android.os.SystemClock;
+import android.view.accessibility.AccessibilityNodeInfo;
+
+import androidx.core.content.FileProvider;
+import androidx.test.core.app.ActivityScenario;
+import androidx.test.ext.junit.runners.AndroidJUnit4;
+import androidx.test.platform.app.InstrumentationRegistry;
+
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.InputStream;
+import java.util.Locale;
+
+import org.junit.Before;
+import org.junit.Test;
+import org.junit.runner.RunWith;
+
+@RunWith(AndroidJUnit4.class)
+public final class ExternalPlaybackTest {
+    private final Instrumentation instrumentation = InstrumentationRegistry.getInstrumentation();
+    private final Context target = instrumentation.getTargetContext();
+    private final File fixture = new File(target.getFilesDir(), "updates/pilot-fixture");
+
+    @Before public void copyFixture() throws Exception {
+        assertTrue(fixture.isDirectory() || fixture.mkdirs());
+        for (String name : instrumentation.getContext().getAssets().list("")) {
+            if (!name.matches("pistas\\.mkv|master\\.m3u8|(?:180|360)(?:\\.m3u8|_\\d+\\.ts)")) continue;
+            try (InputStream in = instrumentation.getContext().getAssets().open(name);
+                 FileOutputStream out = new FileOutputStream(new File(fixture, name))) {
+                byte[] buffer = new byte[8192];
+                for (int count; (count = in.read(buffer)) != -1; ) out.write(buffer, 0, count);
+            }
+        }
+    }
+
+    @Test public void playsFixtureWithAudioSubtitleAndTransportControls() {
+        try (ActivityScenario<ExternalPlaybackActivity> scenario = open("pistas.mkv", "video/x-matroska")) {
+            AccessibilityNodeInfo pause = await("Pausar");
+            Rect bounds = new Rect();
+            pause.getBoundsInScreen(bounds);
+            scenario.onActivity(activity -> {
+                android.view.WindowInsets insets = activity.getWindow().getDecorView().getRootWindowInsets();
+                assertNotNull(insets);
+                int bottom = insets.getInsetsIgnoringVisibility(android.view.WindowInsets.Type.systemBars()).bottom;
+                int height = activity.getWindowManager().getCurrentWindowMetrics().getBounds().height();
+                assertTrue("Controls are above the navigation area", bounds.bottom < height - bottom);
+            });
+            assertTrue(pause.performAction(AccessibilityNodeInfo.ACTION_CLICK));
+            await("Reproducir");
+            tap("Adelantar 10 segundos");
+            await("0:10");
+            tap("Retroceder 10 segundos");
+            await("0:00");
+            tap("Idioma del audio");
+            tap("español · Mono");
+            tap("Subtítulos");
+            tap("Elegir pista o desactivar");
+            tap("español");
+            tap("Sincronización");
+            tap("Ajustar audio");
+            tap("Retrasar");
+            await("+100 ms · Retrasado");
+            tap("Listo");
+            tap("Subtítulos");
+            tap("Ajustar sincronización");
+            tap("Adelantar");
+            await("-100 ms · Adelantado");
+            tap("Listo");
+            scenario.onActivity(activity -> assertTrue("Pilot controls allow screenshots",
+                    (activity.getWindow().getAttributes().flags & android.view.WindowManager.LayoutParams.FLAG_SECURE) == 0));
+            Bitmap screen = instrumentation.getUiAutomation().takeScreenshot();
+            assertNotNull("Android captured the player", screen);
+            screen.recycle();
+        }
+    }
+
+    @Test public void changesActualHlsVariant() {
+        try (ActivityScenario<ExternalPlaybackActivity> scenario = open("master.m3u8", "application/vnd.apple.mpegurl")) {
+            tap("Pausar");
+            tap("Calidad actual");
+            await("360p");
+            tap("180p");
+            tap("Reproducir");
+            await("Calidad actual 180p");
+        }
+    }
+
+    private ActivityScenario<ExternalPlaybackActivity> open(String file, String type) {
+        Intent intent = new Intent(target, ExternalPlaybackActivity.class).setAction(Intent.ACTION_VIEW)
+                .setDataAndType(FileProvider.getUriForFile(target, target.getPackageName() + ".updates",
+                        new File(fixture, file)), type).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        return ActivityScenario.launch(intent);
+    }
+
+    private void tap(String text) {
+        AccessibilityNodeInfo node = await(text);
+        while (!node.isClickable() && node.getParent() != null) node = node.getParent();
+        assertTrue("Could not activate " + text, node.performAction(AccessibilityNodeInfo.ACTION_CLICK));
+    }
+
+    private AccessibilityNodeInfo await(String text) {
+        long deadline = SystemClock.uptimeMillis() + 12_000;
+        while (SystemClock.uptimeMillis() < deadline) {
+            AccessibilityNodeInfo found = find(instrumentation.getUiAutomation().getRootInActiveWindow(), text);
+            if (found != null) return found;
+            SystemClock.sleep(110);
+        }
+        throw new AssertionError("Missing visible control: " + text);
+    }
+
+    private AccessibilityNodeInfo find(AccessibilityNodeInfo node, String label) {
+        if (node == null) return null;
+        String name = label.toLowerCase(Locale.ROOT);
+        if (node.isVisibleToUser() && (matches(node.getContentDescription(), name) || matches(node.getText(), name))) return node;
+        for (int index = 0; index < node.getChildCount(); index++) {
+            AccessibilityNodeInfo result = find(node.getChild(index), label);
+            if (result != null) return result;
+        }
+        return null;
+    }
+
+    private boolean matches(CharSequence value, String name) {
+        if (value == null) return false;
+        String text = value.toString().toLowerCase(Locale.ROOT);
+        return text.equals(name) || text.startsWith(name + " ");
+    }
+}

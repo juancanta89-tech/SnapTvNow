@@ -4,7 +4,10 @@
         <activity
             android:name=".ExternalPlaybackActivity"
             android:exported="true"
-            android:label="SNAPTVNOW Prueba 2">
+            android:label="SNAPTVNOW Prueba 3"
+            android:supportsPictureInPicture="true"
+            android:resizeableActivity="true"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
