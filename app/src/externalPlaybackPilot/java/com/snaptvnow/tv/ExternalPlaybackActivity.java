@@ -112,7 +112,7 @@ public final class ExternalPlaybackActivity extends Activity {
     private final Runnable refreshAccess = () -> checkAccess(null);
     private final Runnable stopExpiredAccess = () -> {
         if (SystemClock.elapsedRealtime() >= accessUntil) {
-            pauseForAccess("Verificando la vigencia…", null);
+            if (source != null) pauseForAccess("Verificando la vigencia…", null);
             checkAccess(null);
         }
     };
@@ -260,7 +260,7 @@ public final class ExternalPlaybackActivity extends Activity {
             if ("unlinked".equals(accessState)) showPairingDialog();
             else checkAccess(null);
         });
-        notice.addView(accessAction);
+        notice.addView(accessAction, 1);
         Button close = new Button(this);
         close.setText("Cerrar");
         close.setOnClickListener(view -> finish());
@@ -283,20 +283,30 @@ public final class ExternalPlaybackActivity extends Activity {
         ViewCompat.requestApplyInsets(stage);
         applyCaptionStyle();
 
-        if (source == null) {
-            boolean launcher = request != null && Intent.ACTION_MAIN.equals(request.getAction());
-            showNotice(launcher ? "Busca una película o serie"
-                    : "No se recibió un video compatible.", launcher);
-            if (launcher) {
-                movieBoxTitle.setVisibility(View.VISIBLE);
-                movieBoxSearch.setVisibility(View.VISIBLE);
-                movieBoxSearch.requestFocus();
-                playButton.setText("Probar cambio de calidad");
+        if (onHomeScreen()) {
+            if (playerAccess == null) {
+                showHome("Busca una película o serie", null);
+            } else {
+                showHome("Verificando la vigencia…", null);
             }
+        } else if (source == null) {
+            showNotice("No se recibió un video compatible.", false);
         } else if (!approved) {
             showNotice("Abrir video externo en SNAPTVNOW", true);
             playButton.requestFocus();
         }
+    }
+
+    private boolean onHomeScreen() {
+        return source == null && Intent.ACTION_MAIN.equals(getIntent().getAction());
+    }
+
+    private void showHome(String message, String action) {
+        showNotice(message, true);
+        movieBoxTitle.setVisibility(View.VISIBLE);
+        movieBoxSearch.setVisibility(View.VISIBLE);
+        playButton.setText(playerAccess == null ? "Probar cambio de calidad" : "Probar vencimiento");
+        if (action != null) showAccessAction(action);
     }
 
     private void openMovieBoxSearch() {
@@ -320,11 +330,12 @@ public final class ExternalPlaybackActivity extends Activity {
         super.onStart();
         started = true;
         if (approved) startPlayback();
+        else if (onHomeScreen() && playerAccess != null) checkAccess(null);
     }
 
     private void startPlayback() {
         if (player != null || source == null) return;
-        if (playerAccess != null && !"asset".equals(source.getScheme()) && SystemClock.elapsedRealtime() >= accessUntil) {
+        if (playerAccess != null && SystemClock.elapsedRealtime() >= accessUntil) {
             checkAccess(null);
             return;
         }
@@ -335,6 +346,9 @@ public final class ExternalPlaybackActivity extends Activity {
             timing.setDelays(audioDelay, captionDelay);
             player = new ExoPlayer.Builder(this, timing)
                     .setSeekBackIncrementMs(10_000).setSeekForwardIncrementMs(10_000).build();
+            if (playerAccess != null && "asset".equals(source.getScheme())) {
+                player.setRepeatMode(Player.REPEAT_MODE_ONE);
+            }
             if (selectedTracks != null) player.setTrackSelectionParameters(selectedTracks);
             player.setPlaybackSpeed(speed);
             playerView.setPlayer(player);
@@ -468,7 +482,11 @@ public final class ExternalPlaybackActivity extends Activity {
         if (!started || checkingAccess || playerAccess == null) return;
         checkingAccess = true;
         int generation = accessGeneration;
-        if (player == null) showNotice("Verificando la vigencia…", false);
+        if (onHomeScreen() && SystemClock.elapsedRealtime() >= accessUntil) {
+            showHome("Verificando la vigencia…", null);
+        } else if (!onHomeScreen() && player == null) {
+            showNotice("Verificando la vigencia…", false);
+        }
         new Thread(() -> {
             PlayerAccessClient.Result result = playerAccess.check(code);
             runOnUiThread(() -> {
@@ -488,6 +506,7 @@ public final class ExternalPlaybackActivity extends Activity {
             playerView.postDelayed(stopExpiredAccess, accessUntil - now);
             playerView.postDelayed(refreshAccess, Math.min(18_000, Math.max(400, (accessUntil - now) / 2)));
             if (approved) startPlayback();
+            else if (onHomeScreen()) status.setText("Equipo vinculado. Puedes probar el vencimiento.");
             return;
         }
         if ("unavailable".equals(result.state()) && accessUntil > now) {
@@ -511,12 +530,18 @@ public final class ExternalPlaybackActivity extends Activity {
         previousLink = null;
         controls.dismissOpenDialog();
         releasePlayer();
-        showNotice(message, false);
-        if (action != null) {
-            accessAction.setText(action);
-            accessAction.setVisibility(View.VISIBLE);
-            accessAction.requestFocus();
+        if (onHomeScreen()) {
+            showHome(message, action);
+            return;
         }
+        showNotice(message, false);
+        if (action != null) showAccessAction(action);
+    }
+
+    private void showAccessAction(String action) {
+        accessAction.setText(action);
+        accessAction.setVisibility(View.VISIBLE);
+        accessAction.requestFocus();
     }
 
     private void restoreTrackOverride(Tracks tracks, TrackSelectionParameters saved, int type,

@@ -37,6 +37,10 @@ public final class ExternalPlaybackTest {
     private final File fixture = new File(target.getFilesDir(), "updates/pilot-fixture");
 
     @Before public void copyFixture() throws Exception {
+        if (BuildConfig.PLAYER_ACCESS_ORIGIN.startsWith("http://127.0.0.1:")) {
+            assertTrue(target.getSharedPreferences("player_access", android.content.Context.MODE_PRIVATE)
+                    .edit().clear().commit());
+        }
         assertTrue(fixture.isDirectory() || fixture.mkdirs());
         for (String name : instrumentation.getContext().getAssets().list("")) {
             if (!name.matches("pistas\\.mkv|(?:master|multiaudio)\\.m3u8|(?:180|360|audio-en|audio-es)(?:\\.m3u8|_\\d+\\.ts)")) continue;
@@ -94,30 +98,44 @@ public final class ExternalPlaybackTest {
         String secret = InstrumentationRegistry.getArguments().getString("playerTestAdmin");
         assertNotNull(secret);
         String account = "/v1/admin/accounts/test-client";
-        saveAccess(account, secret, System.currentTimeMillis() + 22_000, false);
+        saveAccess(account, secret, System.currentTimeMillis() + 42_000, false);
         String code = playerAccessRequest(account + "/code", secret, "POST", null).getString("code");
-        try (ActivityScenario<ExternalPlaybackActivity> scenario = open("master.m3u8", "application/vnd.apple.mpegurl")) {
+        Intent launch = new Intent(target, ExternalPlaybackActivity.class).setAction(Intent.ACTION_MAIN);
+        try (ActivityScenario<ExternalPlaybackActivity> scenario = ActivityScenario.launch(launch)) {
             await("Vincula este equipo para reproducir.");
             scenario.onActivity(activity -> assertTrue(activity.playbackPlayer() == null));
-            tap("Vincular equipo");
-            android.os.Bundle input = new android.os.Bundle();
-            input.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, code);
-            assertTrue(await("Código de vinculación").performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, input));
-            tap("Confirmar código");
+            enterPairingCode(code);
+            await("Equipo vinculado. Puedes probar el vencimiento.");
+            tap("Probar vencimiento");
             await("Pausar");
             awaitPlaybackAt(scenario, 0, 10_000);
+            scenario.onActivity(activity -> activity.playbackPlayer().seekTo(29_000));
+            awaitPlaybackAt(scenario, 29_000, 30_500);
+            awaitPlaybackAt(scenario, 0, 5_000);
 
-            await("Tu acceso a SNAPTVNOW Player venció.", 27_000);
+            await("Tu acceso a SNAPTVNOW Player venció.", 45_000);
             scenario.onActivity(activity -> assertTrue("An expired account releases playback",
                     activity.playbackPlayer() == null));
             saveAccess(account, secret, System.currentTimeMillis() + 60_000, false);
             tap("Volver a comprobar");
-            awaitPlaybackAt(scenario, 7_000, 28_000);
-            scenario.onActivity(activity -> activity.playbackPlayer().seekTo(0));
+            awaitPlaybackAt(scenario, 0, 31_000);
             saveAccess(account, secret, System.currentTimeMillis() + 60_000, true);
             await("Tu acceso a SNAPTVNOW Player está suspendido.", 24_000);
             scenario.onActivity(activity -> assertTrue("Suspension releases playback", activity.playbackPlayer() == null));
         }
+        try (ActivityScenario<ExternalPlaybackActivity> scenario = open("master.m3u8", "application/vnd.apple.mpegurl")) {
+            await("Tu acceso a SNAPTVNOW Player está suspendido.");
+            scenario.onActivity(activity -> assertTrue("Suspension blocks Android's Open with entry point",
+                    activity.playbackPlayer() == null));
+        }
+    }
+
+    private void enterPairingCode(String code) {
+        tap("Vincular equipo");
+        android.os.Bundle input = new android.os.Bundle();
+        input.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, code);
+        assertTrue(await("Código de vinculación").performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, input));
+        tap("Confirmar código");
     }
 
     private void saveAccess(String account, String secret, long expiresAt, boolean suspended) throws Exception {
@@ -239,10 +257,22 @@ public final class ExternalPlaybackTest {
         }
     }
 
-    @Test public void switchesSeparateVideoFilesAndKeepsPlayingAtTheSamePoint() {
+    @Test public void switchesSeparateVideoFilesAndKeepsPlayingAtTheSamePoint() throws Exception {
         Intent launch = new Intent(target, ExternalPlaybackActivity.class).setAction(Intent.ACTION_MAIN);
         try (ActivityScenario<ExternalPlaybackActivity> scenario = ActivityScenario.launch(launch)) {
-            tap("Probar cambio de calidad");
+            if (BuildConfig.PLAYER_ACCESS_ORIGIN.startsWith("http://127.0.0.1:")) {
+                String secret = InstrumentationRegistry.getArguments().getString("playerTestAdmin");
+                String account = "/v1/admin/accounts/test-quality";
+                saveAccess(account, secret, System.currentTimeMillis() + 120_000, false);
+                String code = playerAccessRequest(account + "/code", secret, "POST", null).getString("code");
+                tap("Probar vencimiento");
+                await("Vincula este equipo para reproducir.");
+                scenario.onActivity(activity -> assertTrue("The built-in sample requires access",
+                        activity.playbackPlayer() == null));
+                enterPairingCode(code);
+            } else {
+                tap("Probar cambio de calidad");
+            }
             awaitVideoHeight(scenario, 360);
             scenario.onActivity(activity -> activity.playbackPlayer().seekTo(20_000));
             awaitPlaybackAt(scenario, 20_000, 22_000);

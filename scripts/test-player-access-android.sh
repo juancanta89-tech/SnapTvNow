@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
-package=com.snaptvnow.tv.playeraccesspilot
+package=com.snaptvnow.tv.playeraccesspilot2
 export SNAP_PLAYER_TEST_ADMIN="$(openssl rand -hex 32)"
 echo "::add-mask::$SNAP_PLAYER_TEST_ADMIN"
 node player-access/pilot-server.mjs &
