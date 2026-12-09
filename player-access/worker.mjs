@@ -110,11 +110,13 @@ export default {
                 const tokenHash = await digest(token);
                 const row = await env.PLAYER_DB.prepare(`
                     UPDATE player_accounts
-                    SET device_token_hash = ?, activation_hash = NULL, activation_until_ms = NULL
+                    SET device_token_hash = ?, activation_hash = NULL, activation_until_ms = NULL,
+                        expires_at_ms = CASE WHEN initial_duration_ms IS NULL THEN expires_at_ms ELSE ? + initial_duration_ms END,
+                        initial_duration_ms = NULL
                     WHERE activation_hash = ? AND activation_until_ms > ? AND expires_at_ms > ? AND suspended = 0
                         AND NOT EXISTS (SELECT 1 FROM player_accounts WHERE device_token_hash = ?)
                     RETURNING expires_at_ms, suspended
-                `).bind(tokenHash, await digest(value.code), now, now, tokenHash).first();
+                `).bind(tokenHash, now, await digest(value.code), now, now, tokenHash).first();
                 return grant(row, Date.now());
             }
             return json({state: 'unlinked'}, 401);

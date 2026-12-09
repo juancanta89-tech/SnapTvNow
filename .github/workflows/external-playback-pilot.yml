@@ -89,3 +89,32 @@ jobs:
           disable-animations: true
           emulator-options: -no-window -noaudio -no-boot-anim -gpu swiftshader_indirect -camera-back none
           script: bash scripts/test-player-access-android.sh
+      - name: Build and verify the private Android pilot for the Fold
+        env:
+          SNAPTVNOW_PLAYER_ACCESS_LOCAL: '0'
+          SNAPTVNOW_PLAYER_ACCESS_ORIGIN: https://snaptvnow-player-access-pilot.juancanta89.workers.dev
+        run: |
+          gradle :app:assembleDebug --no-daemon
+          apk=app/build/outputs/apk/debug/app-debug.apk
+          tools="$ANDROID_HOME/build-tools/35.0.0"
+          "$tools/apksigner" verify "$apk"
+          "$tools/aapt" dump badging "$apk" > player-package.txt
+          grep -F "name='com.snaptvnow.tv.playeraccesspilot'" player-package.txt
+          grep -F "application-label:'SNAPTVNOW Player Acceso'" player-package.txt
+          grep -F "launchable-activity: name='com.snaptvnow.tv.ExternalPlaybackActivity'" player-package.txt
+          python3 - "$apk" "$SNAPTVNOW_PLAYER_ACCESS_ORIGIN" <<'PY'
+          import sys, zipfile
+          with zipfile.ZipFile(sys.argv[1]) as app:
+              dex = [app.read(path) for path in app.namelist() if path.endswith(".dex")]
+          assert any(sys.argv[2].encode() in partition for partition in dex)
+          assert not any(b"http://127.0.0.1:8765" in partition for partition in dex)
+          PY
+          openssl cms -encrypt -binary -aes-256-gcm -outform DER -in "$apk" \
+            -out SNAPTVNOW-Player-Acceso.apk.cms .github/external-playback-pilot-cert.pem
+      - name: Upload encrypted private APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: SNAPTVNOW-player-access-live-encrypted
+          path: SNAPTVNOW-Player-Acceso.apk.cms
+          if-no-files-found: error
+          retention-days: 1

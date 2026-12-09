@@ -91,3 +91,13 @@ test('expired codes and previous devices cannot reactivate a replaced link', asy
     assert.equal((await f.status(f.other))[0], 200);
     assert.equal((await f.pair(replacement))[0], 401);
 });
+
+test('a one-time test duration starts when the device links', async () => {
+    const f = fixture();
+    await f.save(Date.now() + 3600_000);
+    f.db.prepare('UPDATE player_accounts SET initial_duration_ms = ?').run(9_000);
+    const [status, state] = await f.pair(await f.code());
+    assert.equal(status, 200);
+    assert.ok(state.validForMs > 0 && state.validForMs <= 9_000);
+    assert.equal(f.db.prepare('SELECT initial_duration_ms FROM player_accounts').get().initial_duration_ms, null);
+});
