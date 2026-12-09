@@ -109,6 +109,7 @@ public final class ExternalPlaybackActivity extends Activity {
     private boolean checkingAccess;
     private int accessGeneration;
     private String accessState = "";
+    private Uri source;
     private final Runnable refreshAccess = () -> checkAccess(null);
     private final Runnable stopExpiredAccess = () -> {
         if (SystemClock.elapsedRealtime() >= accessUntil) {
@@ -116,7 +117,6 @@ public final class ExternalPlaybackActivity extends Activity {
             checkAccess(null);
         }
     };
-    private Uri source;
     private final Map<Uri, Integer> qualityLinks = new LinkedHashMap<>();
     private Uri selectedLink;
     private Uri previousLink;
