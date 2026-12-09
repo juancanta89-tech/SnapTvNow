@@ -7,11 +7,19 @@ def productionSigning = [
   keyPassword: System.getenv('SNAPTVNOW_KEY_PASSWORD')
 ]
 def externalPlaybackPilot = System.getenv('SNAPTVNOW_EXTERNAL_PLAYBACK_PILOT') == '1'
+def localPlayerAccess = System.getenv('SNAPTVNOW_PLAYER_ACCESS_LOCAL') == '1'
+def playerAccessOrigin = System.getenv('SNAPTVNOW_PLAYER_ACCESS_ORIGIN') ?: ''
+if (playerAccessOrigin && !(playerAccessOrigin ==~ /https:\/\/[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?(?::[0-9]{1,5})?/))
+    throw new GradleException('SNAPTVNOW_PLAYER_ACCESS_ORIGIN must be an HTTPS origin')
+if (localPlayerAccess && (!externalPlaybackPilot || playerAccessOrigin))
+    throw new GradleException('The local player-access server applies only to the isolated Android test')
+if (localPlayerAccess) playerAccessOrigin = 'http://127.0.0.1:8765'
 def boxFile = System.getenv('BOXPANEL_BUILD_FILE')
 def box = boxFile ? new groovy.json.JsonSlurper().parse(file(boxFile)) : null
 if (box && (!(box.appId ==~ /[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}/) || box.packageName != 'com.snaptvnow.box.a' + box.appId.replace('-', '') || !(box.versionCode instanceof Number) || box.versionCode < 1 || box.versionCode > 2100000000 || !(box.design in ['classic','cinema','compact','aura','panorama','stadium','noir','horizon']))) throw new GradleException('Invalid BoxPanel build identity')
 if (box && (!file('build/generated/boxpanel/assets/boxpanel.json').isFile() || new groovy.json.JsonSlurper().parse(file('build/generated/boxpanel/assets/boxpanel.json')) != box)) throw new GradleException('Run prepare-boxpanel.py for this exact app before building')
 android { namespace 'com.snaptvnow.tv'; compileSdk 36
+ if (externalPlaybackPilot) buildFeatures { buildConfig = true }
  defaultConfig { applicationId box ? box.packageName : 'com.snaptvnow.tv'; minSdk 23; targetSdk 35; versionCode box ? box.versionCode.intValue() : 62; versionName box ? box.versionName : '1.0.33'; testInstrumentationRunner 'androidx.test.runner.AndroidJUnitRunner'; manifestPlaceholders = [appLabel: box ? box.name : 'SNAPTVNOW', cleartextTraffic: box ? 'true' : 'false'] }
  signingConfigs {
   production {
@@ -23,9 +31,10 @@ android { namespace 'com.snaptvnow.tv'; compileSdk 36
  }
  buildTypes { release { signingConfig signingConfigs.production }; debug {
    if (externalPlaybackPilot) {
-    applicationIdSuffix '.playbackpilot6'
-    versionNameSuffix '-playback-pilot-6'
-    manifestPlaceholders.appLabel = 'SNAPTVNOW Prueba 6'
+    applicationIdSuffix playerAccessOrigin ? '.playeraccesspilot' : '.playbackpilot6'
+    versionNameSuffix playerAccessOrigin ? '-player-access-pilot' : '-playback-pilot-6'
+    manifestPlaceholders.appLabel = playerAccessOrigin ? 'SNAPTVNOW Player Acceso' : 'SNAPTVNOW Prueba 6'
+    buildConfigField 'String', 'PLAYER_ACCESS_ORIGIN', '"' + playerAccessOrigin + '"'
    } else if (!box) {
     applicationIdSuffix '.vpntrial3'
     versionNameSuffix '-vpn-test-3'
@@ -37,6 +46,7 @@ android { namespace 'com.snaptvnow.tv'; compileSdk 36
   sourceSets.debug.manifest.srcFile 'src/externalPlaybackPilot/AndroidManifest.xml'
   sourceSets.debug.java.srcDir 'src/externalPlaybackPilot/java'
   sourceSets.debug.assets.srcDir layout.buildDirectory.dir('pilot-demo').get().asFile
+  if (localPlayerAccess) sourceSets.debug.res.srcDir 'src/playerAccessLocal/res'
   sourceSets.androidTest.java.srcDir 'src/externalPlaybackPilotAndroidTest/java'
   sourceSets.androidTest.assets.srcDir layout.buildDirectory.dir('pilot-fixture').get().asFile
  }

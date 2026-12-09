@@ -434,6 +434,10 @@ final class ExternalPlaybackControls extends LinearLayout implements Player.List
         open(dialog);
     }
 
+    void dismissOpenDialog() {
+        if (openDialog != null) openDialog.dismiss();
+    }
+
     private void open(Dialog dialog) {
         removeCallbacks(hide);
         openDialog = dialog;

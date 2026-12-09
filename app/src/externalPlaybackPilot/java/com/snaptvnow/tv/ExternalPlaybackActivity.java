@@ -12,6 +12,7 @@ import android.text.InputType;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.SystemClock;
 import android.text.InputFilter;
 import android.view.Gravity;
 import android.view.KeyEvent;
@@ -101,6 +102,20 @@ public final class ExternalPlaybackActivity extends Activity {
     private Button playButton;
     private EditText movieBoxTitle;
     private Button movieBoxSearch;
+    private Button accessAction;
+    private PlayerAccessClient playerAccess;
+    private long accessUntil;
+    private boolean started;
+    private boolean checkingAccess;
+    private int accessGeneration;
+    private String accessState = "";
+    private final Runnable refreshAccess = () -> checkAccess(null);
+    private final Runnable stopExpiredAccess = () -> {
+        if (SystemClock.elapsedRealtime() >= accessUntil) {
+            pauseForAccess("Verificando la vigencia…", null);
+            checkAccess(null);
+        }
+    };
     private Uri source;
     private final Map<Uri, Integer> qualityLinks = new LinkedHashMap<>();
     private Uri selectedLink;
@@ -236,6 +251,16 @@ public final class ExternalPlaybackActivity extends Activity {
             startPlayback();
         });
         notice.addView(playButton);
+        if (!BuildConfig.PLAYER_ACCESS_ORIGIN.isEmpty()) {
+            playerAccess = new PlayerAccessClient(this, BuildConfig.PLAYER_ACCESS_ORIGIN);
+        }
+        accessAction = new Button(this);
+        accessAction.setVisibility(View.GONE);
+        accessAction.setOnClickListener(view -> {
+            if ("unlinked".equals(accessState)) showPairingDialog();
+            else checkAccess(null);
+        });
+        notice.addView(accessAction);
         Button close = new Button(this);
         close.setText("Cerrar");
         close.setOnClickListener(view -> finish());
@@ -293,11 +318,16 @@ public final class ExternalPlaybackActivity extends Activity {
 
     @Override protected void onStart() {
         super.onStart();
+        started = true;
         if (approved) startPlayback();
     }
 
     private void startPlayback() {
         if (player != null || source == null) return;
+        if (playerAccess != null && !"asset".equals(source.getScheme()) && SystemClock.elapsedRealtime() >= accessUntil) {
+            checkAccess(null);
+            return;
+        }
         showNotice("Cargando video…", false);
         try {
             Uri active = selectedLink == null ? source : selectedLink;
@@ -405,6 +435,87 @@ public final class ExternalPlaybackActivity extends Activity {
             }
             releasePlayer();
             showNotice("SNAPTVNOW no pudo abrir el video.", false);
+        }
+    }
+
+    private void showPairingDialog() {
+        LinearLayout form = new LinearLayout(this);
+        form.setPadding(dp(22), dp(8), dp(22), 0);
+        EditText field = new EditText(this);
+        field.setHint("Código de vinculación");
+        field.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS
+                | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
+        field.setSingleLine(true);
+        field.setSaveEnabled(false);
+        field.setFilters(new InputFilter[]{new InputFilter.LengthFilter(24)});
+        form.addView(field, new LinearLayout.LayoutParams(-1, -2));
+        AlertDialog dialog = new AlertDialog.Builder(this).setTitle("Vincular este equipo").setView(form)
+                .setNegativeButton("Cancelar", null).setPositiveButton("Confirmar código", null).create();
+        controls.showDialog(dialog);
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(view -> {
+            String code = field.getText().toString().replaceAll("[\\s-]", "").toUpperCase(Locale.ROOT);
+            if (!code.matches("[A-F0-9]{16}")) {
+                field.setError("Introduce los 16 caracteres del código");
+                return;
+            }
+            field.setText("");
+            dialog.dismiss();
+            checkAccess(code);
+        });
+    }
+
+    private void checkAccess(String code) {
+        if (!started || checkingAccess || playerAccess == null) return;
+        checkingAccess = true;
+        int generation = accessGeneration;
+        if (player == null) showNotice("Verificando la vigencia…", false);
+        new Thread(() -> {
+            PlayerAccessClient.Result result = playerAccess.check(code);
+            runOnUiThread(() -> {
+                if (!started || generation != accessGeneration || isFinishing()) return;
+                checkingAccess = false;
+                applyAccessResult(result, code != null);
+            });
+        }, "PlayerAccess").start();
+    }
+
+    private void applyAccessResult(PlayerAccessClient.Result result, boolean pairing) {
+        long now = SystemClock.elapsedRealtime();
+        playerView.removeCallbacks(refreshAccess);
+        if ("active".equals(result.state()) && result.validUntil() > now) {
+            accessUntil = result.validUntil();
+            playerView.removeCallbacks(stopExpiredAccess);
+            playerView.postDelayed(stopExpiredAccess, accessUntil - now);
+            playerView.postDelayed(refreshAccess, Math.min(18_000, Math.max(400, (accessUntil - now) / 2)));
+            if (approved) startPlayback();
+            return;
+        }
+        if ("unavailable".equals(result.state()) && accessUntil > now) {
+            playerView.postDelayed(refreshAccess, 2_000);
+            return;
+        }
+        accessUntil = 0;
+        playerView.removeCallbacks(stopExpiredAccess);
+        accessState = result.state();
+        switch (accessState) {
+            case "expired" -> pauseForAccess("Tu acceso a SNAPTVNOW Player venció.", "Volver a comprobar");
+            case "suspended" -> pauseForAccess("Tu acceso a SNAPTVNOW Player está suspendido.", "Volver a comprobar");
+            case "unlinked" -> pauseForAccess(pairing ? "El código no es válido o ya venció."
+                    : "Vincula este equipo para reproducir.", "Vincular equipo");
+            default -> pauseForAccess("No se pudo verificar el acceso.", "Reintentar");
+        }
+    }
+
+    private void pauseForAccess(String message, String action) {
+        playerView.removeCallbacks(qualitySwitchTimeout);
+        previousLink = null;
+        controls.dismissOpenDialog();
+        releasePlayer();
+        showNotice(message, false);
+        if (action != null) {
+            accessAction.setText(action);
+            accessAction.setVisibility(View.VISIBLE);
+            accessAction.requestFocus();
         }
     }
 
@@ -962,6 +1073,7 @@ public final class ExternalPlaybackActivity extends Activity {
         playButton.setVisibility(canPlay ? View.VISIBLE : View.GONE);
         movieBoxTitle.setVisibility(View.GONE);
         movieBoxSearch.setVisibility(View.GONE);
+        accessAction.setVisibility(View.GONE);
         notice.setVisibility(View.VISIBLE);
     }
 
@@ -1052,6 +1164,12 @@ public final class ExternalPlaybackActivity extends Activity {
 
     @Override protected void onStop() {
         super.onStop();
+        started = false;
+        checkingAccess = false;
+        accessGeneration++;
+        accessUntil = 0;
+        playerView.removeCallbacks(refreshAccess);
+        playerView.removeCallbacks(stopExpiredAccess);
         playerView.removeCallbacks(qualitySwitchTimeout);
         if (previousLink != null) {
             Uri fallback = previousLink;

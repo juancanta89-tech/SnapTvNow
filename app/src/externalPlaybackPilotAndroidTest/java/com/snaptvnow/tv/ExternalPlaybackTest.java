@@ -89,6 +89,67 @@ public final class ExternalPlaybackTest {
         }
     }
 
+    @Test public void playerStopsAtExpirationAndResumesAfterRenewal() throws Exception {
+        org.junit.Assume.assumeTrue(BuildConfig.PLAYER_ACCESS_ORIGIN.startsWith("http://127.0.0.1:"));
+        String secret = InstrumentationRegistry.getArguments().getString("playerTestAdmin");
+        assertNotNull(secret);
+        String account = "/v1/admin/accounts/test-client";
+        saveAccess(account, secret, System.currentTimeMillis() + 22_000, false);
+        String code = playerAccessRequest(account + "/code", secret, "POST", null).getString("code");
+        try (ActivityScenario<ExternalPlaybackActivity> scenario = open("master.m3u8", "application/vnd.apple.mpegurl")) {
+            await("Vincula este equipo para reproducir.");
+            scenario.onActivity(activity -> assertTrue(activity.playbackPlayer() == null));
+            tap("Vincular equipo");
+            android.os.Bundle input = new android.os.Bundle();
+            input.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, code);
+            assertTrue(await("Código de vinculación").performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, input));
+            tap("Confirmar código");
+            await("Pausar");
+            awaitPlaybackAt(scenario, 0, 10_000);
+
+            await("Tu acceso a SNAPTVNOW Player venció.", 27_000);
+            scenario.onActivity(activity -> assertTrue("An expired account releases playback",
+                    activity.playbackPlayer() == null));
+            saveAccess(account, secret, System.currentTimeMillis() + 60_000, false);
+            tap("Volver a comprobar");
+            awaitPlaybackAt(scenario, 7_000, 28_000);
+            scenario.onActivity(activity -> activity.playbackPlayer().seekTo(0));
+            saveAccess(account, secret, System.currentTimeMillis() + 60_000, true);
+            await("Tu acceso a SNAPTVNOW Player está suspendido.", 24_000);
+            scenario.onActivity(activity -> assertTrue("Suspension releases playback", activity.playbackPlayer() == null));
+        }
+    }
+
+    private void saveAccess(String account, String secret, long expiresAt, boolean suspended) throws Exception {
+        playerAccessRequest(account, secret, "PUT", new org.json.JSONObject()
+                .put("expiresAtMs", expiresAt).put("suspended", suspended));
+    }
+
+    private org.json.JSONObject playerAccessRequest(String path, String secret, String method, org.json.JSONObject body)
+            throws Exception {
+        java.net.HttpURLConnection connection = (java.net.HttpURLConnection)
+                new java.net.URL(BuildConfig.PLAYER_ACCESS_ORIGIN + path).openConnection();
+        connection.setRequestMethod(method);
+        connection.setRequestProperty("Authorization", "Bearer " + secret);
+        connection.setConnectTimeout(5_000);
+        connection.setReadTimeout(5_000);
+        try {
+            if (body != null) {
+                connection.setDoOutput(true);
+                connection.setRequestProperty("Content-Type", "application/json");
+                try (java.io.OutputStream output = connection.getOutputStream()) {
+                    output.write(body.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                }
+            }
+            assertEquals("Pilot admin request must succeed", 200, connection.getResponseCode());
+            try (InputStream input = connection.getInputStream()) {
+                return new org.json.JSONObject(new String(input.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8));
+            }
+        } finally {
+            connection.disconnect();
+        }
+    }
+
     @Test public void playsFixtureWithAudioSubtitleAndTransportControls() {
         try (ActivityScenario<ExternalPlaybackActivity> scenario = open("pistas.mkv", "video/x-matroska")) {
             AccessibilityNodeInfo pause = await("Pausar");
@@ -392,7 +453,11 @@ public final class ExternalPlaybackTest {
     }
 
     private AccessibilityNodeInfo await(String text) {
-        long deadline = SystemClock.uptimeMillis() + 12_000;
+        return await(text, 12_000);
+    }
+
+    private AccessibilityNodeInfo await(String text, long timeout) {
+        long deadline = SystemClock.uptimeMillis() + timeout;
         while (SystemClock.uptimeMillis() < deadline) {
             AccessibilityNodeInfo found = find(instrumentation.getUiAutomation().getRootInActiveWindow(), text);
             if (found != null) return found;
