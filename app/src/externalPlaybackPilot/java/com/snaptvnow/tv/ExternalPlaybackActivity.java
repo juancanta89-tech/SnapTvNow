@@ -3,6 +3,7 @@ package com.snaptvnow.tv;
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.app.PictureInPictureParams;
+import android.content.ActivityNotFoundException;
 import android.content.res.Configuration;
 import android.content.ClipData;
 import android.content.Intent;
@@ -16,6 +17,8 @@ import android.view.Gravity;
 import android.view.KeyEvent;
 import android.view.View;
 import android.view.WindowManager;
+import android.view.inputmethod.EditorInfo;
+import android.view.inputmethod.InputMethodManager;
 import android.widget.Button;
 import android.widget.FrameLayout;
 import android.widget.EditText;
@@ -60,6 +63,7 @@ import java.util.Locale;
 @UnstableApi
 public final class ExternalPlaybackActivity extends Activity {
     private static final String APPROVED = "approved";
+    private static final Uri MOVIEBOX_SEARCH = Uri.parse("https://www.mbp.pub/index/search");
     private static final int PICK_SUBTITLES = 230;
     private static final int DELAY_STEP = 100;
     private static final int MAX_DELAY = 1500;
@@ -95,6 +99,8 @@ public final class ExternalPlaybackActivity extends Activity {
     private LinearLayout notice;
     private TextView status;
     private Button playButton;
+    private EditText movieBoxTitle;
+    private Button movieBoxSearch;
     private Uri source;
     private final Map<Uri, Integer> qualityLinks = new LinkedHashMap<>();
     private Uri selectedLink;
@@ -196,6 +202,28 @@ public final class ExternalPlaybackActivity extends Activity {
         status.setTextSize(18);
         status.setGravity(Gravity.CENTER);
         notice.addView(status);
+        movieBoxTitle = new EditText(this);
+        movieBoxTitle.setHint("Título de película o serie");
+        movieBoxTitle.setTextColor(Color.WHITE);
+        movieBoxTitle.setHintTextColor(0xFFB5C7DA);
+        movieBoxTitle.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_SENTENCES);
+        movieBoxTitle.setSingleLine(true);
+        movieBoxTitle.setImeOptions(EditorInfo.IME_ACTION_SEARCH);
+        movieBoxTitle.setFilters(new InputFilter[]{new InputFilter.LengthFilter(160)});
+        movieBoxTitle.setText(state == null ? "" : state.getString("movieBoxTitle", ""));
+        movieBoxTitle.setVisibility(View.GONE);
+        notice.addView(movieBoxTitle, new LinearLayout.LayoutParams(
+                Math.min(dp(420), Math.max(0, getResources().getDisplayMetrics().widthPixels - dp(88))), -2));
+        movieBoxSearch = new Button(this);
+        movieBoxSearch.setText("Buscar en MovieBox");
+        movieBoxSearch.setOnClickListener(view -> openMovieBoxSearch());
+        movieBoxSearch.setVisibility(View.GONE);
+        notice.addView(movieBoxSearch);
+        movieBoxTitle.setOnEditorActionListener((view, action, event) -> {
+            if (action != EditorInfo.IME_ACTION_SEARCH) return false;
+            openMovieBoxSearch();
+            return true;
+        });
         playButton = new Button(this);
         playButton.setText("Reproducir");
         playButton.setOnClickListener(view -> {
@@ -232,12 +260,34 @@ public final class ExternalPlaybackActivity extends Activity {
 
         if (source == null) {
             boolean launcher = request != null && Intent.ACTION_MAIN.equals(request.getAction());
-            showNotice(launcher ? "Desde tu app de video, elige Abrir con → SNAPTVNOW Prueba 6."
+            showNotice(launcher ? "Busca una película o serie"
                     : "No se recibió un video compatible.", launcher);
-            if (launcher) playButton.setText("Probar cambio de calidad");
+            if (launcher) {
+                movieBoxTitle.setVisibility(View.VISIBLE);
+                movieBoxSearch.setVisibility(View.VISIBLE);
+                movieBoxSearch.requestFocus();
+                playButton.setText("Probar cambio de calidad");
+            }
         } else if (!approved) {
             showNotice("Abrir video externo en SNAPTVNOW", true);
             playButton.requestFocus();
+        }
+    }
+
+    private void openMovieBoxSearch() {
+        String title = movieBoxTitle.getText().toString().trim();
+        if (title.isEmpty()) {
+            movieBoxTitle.setError("Escribe un título");
+            movieBoxTitle.requestFocus();
+            return;
+        }
+        Uri search = MOVIEBOX_SEARCH.buildUpon().appendQueryParameter("word", title).build();
+        try {
+            InputMethodManager keyboard = getSystemService(InputMethodManager.class);
+            if (keyboard != null) keyboard.hideSoftInputFromWindow(movieBoxTitle.getWindowToken(), 0);
+            startActivity(new Intent(Intent.ACTION_VIEW, search).addCategory(Intent.CATEGORY_BROWSABLE));
+        } catch (ActivityNotFoundException unavailable) {
+            status.setText("No hay un navegador disponible para abrir MovieBox.");
         }
     }
 
@@ -910,6 +960,8 @@ public final class ExternalPlaybackActivity extends Activity {
     private void showNotice(String message, boolean canPlay) {
         status.setText(message);
         playButton.setVisibility(canPlay ? View.VISIBLE : View.GONE);
+        movieBoxTitle.setVisibility(View.GONE);
+        movieBoxSearch.setVisibility(View.GONE);
         notice.setVisibility(View.VISIBLE);
     }
 
@@ -960,6 +1012,7 @@ public final class ExternalPlaybackActivity extends Activity {
 
     @Override protected void onSaveInstanceState(Bundle state) {
         super.onSaveInstanceState(state);
+        state.putString("movieBoxTitle", movieBoxTitle.getText().toString());
         state.putBoolean(APPROVED, approved);
         boolean demo = source != null && "asset".equals(source.getScheme());
         state.putBoolean("qualityDemo", demo);

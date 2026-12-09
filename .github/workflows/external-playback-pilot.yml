@@ -106,7 +106,7 @@ jobs:
             adb shell am force-stop com.snaptvnow.tv.playbackpilot6
             adb install app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
             adb shell am instrument -w -r -e class com.snaptvnow.tv.ExternalPlaybackTest com.snaptvnow.tv.playbackpilot6.test/androidx.test.runner.AndroidJUnitRunner | tee playback-test.log
-            grep -F 'OK (4 tests)' playback-test.log
+            grep -F 'OK (5 tests)' playback-test.log
       - name: Verify a real Spanish subtitle download from OpenSubtitles
         env:
           OPENSUBTITLES_API_KEY: ${{ secrets.SNAPTVNOW_OPENSUBTITLES_PILOT_KEY }}

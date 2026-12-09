@@ -1,5 +1,6 @@
 package com.snaptvnow.tv;
 
+import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertTrue;
 
@@ -43,6 +44,47 @@ public final class ExternalPlaybackTest {
                  FileOutputStream out = new FileOutputStream(new File(fixture, name))) {
                 byte[] buffer = new byte[8192];
                 for (int count; (count = in.read(buffer)) != -1; ) out.write(buffer, 0, count);
+            }
+        }
+    }
+
+    @Test public void opensMovieBoxSearchInBrowser() {
+        Intent launch = new Intent(target, ExternalPlaybackActivity.class).setAction(Intent.ACTION_MAIN);
+        try (ActivityScenario<ExternalPlaybackActivity> scenario = ActivityScenario.launch(launch)) {
+            java.util.concurrent.atomic.AtomicReference<Intent> opened = new java.util.concurrent.atomic.AtomicReference<>();
+            Instrumentation.ActivityMonitor monitor = new Instrumentation.ActivityMonitor() {
+                @Override public Instrumentation.ActivityResult onStartActivity(Intent intent) {
+                    if (!Intent.ACTION_VIEW.equals(intent.getAction())) return null;
+                    opened.set(new Intent(intent));
+                    return new Instrumentation.ActivityResult(android.app.Activity.RESULT_CANCELED, null);
+                }
+            };
+            instrumentation.addMonitor(monitor);
+            try {
+                tap("Buscar en MovieBox");
+                scenario.onActivity(activity -> {
+                    android.widget.EditText field = (android.widget.EditText) activity.getCurrentFocus();
+                    assertEquals("Escribe un título", field.getError().toString());
+                });
+                assertEquals(0, monitor.getHits());
+                String title = "Amélie & Home Alone + \u6620\u753b";
+                android.os.Bundle input = new android.os.Bundle();
+                input.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, " " + title + " ");
+                assertTrue(await("Título de película o serie").performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, input));
+                tap("Buscar en MovieBox");
+                instrumentation.waitForIdleSync();
+                Intent browser = opened.get();
+                assertNotNull("The search button opens a web link", browser);
+                assertTrue(browser.hasCategory(Intent.CATEGORY_BROWSABLE));
+                android.net.Uri uri = browser.getData();
+                assertNotNull(uri);
+                assertEquals("https", uri.getScheme());
+                assertEquals("www.mbp.pub", uri.getHost());
+                assertEquals("/index/search", uri.getPath());
+                assertEquals(java.util.Collections.singleton("word"), uri.getQueryParameterNames());
+                assertEquals(title, uri.getQueryParameter("word"));
+            } finally {
+                instrumentation.removeMonitor(monitor);
             }
         }
     }
