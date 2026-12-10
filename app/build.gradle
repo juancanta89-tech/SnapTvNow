@@ -31,9 +31,9 @@ android { namespace 'com.snaptvnow.tv'; compileSdk 36
  }
  buildTypes { release { signingConfig signingConfigs.production }; debug {
    if (externalPlaybackPilot) {
-    applicationIdSuffix playerAccessOrigin ? '.playeraccesspilot2' : '.playbackpilot6'
+    applicationIdSuffix playerAccessOrigin ? '.playeraccesspilot3' : '.playbackpilot6'
     versionNameSuffix playerAccessOrigin ? '-player-access-pilot' : '-playback-pilot-6'
-    manifestPlaceholders.appLabel = playerAccessOrigin ? 'SNAPTVNOW Player Acceso 2' : 'SNAPTVNOW Prueba 6'
+    manifestPlaceholders.appLabel = playerAccessOrigin ? 'SNAPTVNOW Player Acceso 3' : 'SNAPTVNOW Prueba 6'
     buildConfigField 'String', 'PLAYER_ACCESS_ORIGIN', '"' + playerAccessOrigin + '"'
    } else if (!box) {
     applicationIdSuffix '.vpntrial3'

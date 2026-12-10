@@ -64,9 +64,9 @@ import java.util.Locale;
 @UnstableApi
 public final class ExternalPlaybackActivity extends Activity {
     private static final String APPROVED = "approved";
-    private static final Uri MOVIEBOX_SEARCH = Uri.parse("https://www.mbp.pub/index/search");
     private static final String PILOT_FILM_TITLE = "Big Buck Bunny";
     private static final Uri PILOT_FILM = Uri.parse("https://test-streams.mux.dev/x36xhzz/x36xhzz.m3u8");
+    private static final String HOME_ALONE = "Home Alone";
     private static final int PICK_SUBTITLES = 230;
     private static final int DELAY_STEP = 100;
     private static final int MAX_DELAY = 1500;
@@ -102,9 +102,13 @@ public final class ExternalPlaybackActivity extends Activity {
     private LinearLayout notice;
     private TextView status;
     private Button playButton;
-    private EditText movieBoxTitle;
-    private Button movieBoxSearch;
+    private EditText titleSearch;
+    private Button searchButton;
+    private LinearLayout searchResults;
+    private TextView homeAlone;
+    private TextView emptyResults;
     private Button pilotFilm;
+    private String submittedTitle = "";
     private Button accessAction;
     private PlayerAccessClient playerAccess;
     private long accessUntil;
@@ -155,6 +159,7 @@ public final class ExternalPlaybackActivity extends Activity {
         approved = source != null && ("content".equals(source.getScheme())
                 || (state != null && state.getBoolean(APPROVED)));
         if (state != null) {
+            submittedTitle = state.getString("submittedTitle", "");
             if (state.getBoolean("pilotFilm") && Intent.ACTION_MAIN.equals(request.getAction())) {
                 source = PILOT_FILM;
                 approved = true;
@@ -224,39 +229,54 @@ public final class ExternalPlaybackActivity extends Activity {
         status.setTextSize(18);
         status.setGravity(Gravity.CENTER);
         notice.addView(status);
-        movieBoxTitle = new EditText(this);
-        movieBoxTitle.setHint("Título de película o serie");
-        movieBoxTitle.setTextColor(Color.WHITE);
-        movieBoxTitle.setHintTextColor(0xFFB5C7DA);
-        movieBoxTitle.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_SENTENCES);
-        movieBoxTitle.setSingleLine(true);
-        movieBoxTitle.setImeOptions(EditorInfo.IME_ACTION_SEARCH);
-        movieBoxTitle.setFilters(new InputFilter[]{new InputFilter.LengthFilter(160)});
-        movieBoxTitle.setText(state == null ? "" : state.getString("movieBoxTitle", ""));
-        movieBoxTitle.setVisibility(View.GONE);
-        notice.addView(movieBoxTitle, new LinearLayout.LayoutParams(
+        titleSearch = new EditText(this);
+        titleSearch.setHint("Título de película o serie");
+        titleSearch.setTextColor(Color.WHITE);
+        titleSearch.setHintTextColor(0xFFB5C7DA);
+        titleSearch.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_SENTENCES);
+        titleSearch.setSingleLine(true);
+        titleSearch.setImeOptions(EditorInfo.IME_ACTION_SEARCH);
+        titleSearch.setFilters(new InputFilter[]{new InputFilter.LengthFilter(160)});
+        titleSearch.setText(state == null ? "" : state.getString("titleSearch", ""));
+        notice.addView(titleSearch, new LinearLayout.LayoutParams(
                 Math.min(dp(420), Math.max(0, getResources().getDisplayMetrics().widthPixels - dp(88))), -2));
-        movieBoxSearch = new Button(this);
-        movieBoxSearch.setText("Buscar en MovieBox");
-        movieBoxSearch.setOnClickListener(view -> openMovieBoxSearch());
-        movieBoxSearch.setVisibility(View.GONE);
-        notice.addView(movieBoxSearch);
-        movieBoxTitle.setOnEditorActionListener((view, action, event) -> {
+        searchButton = new Button(this);
+        searchButton.setText("Buscar");
+        searchButton.setOnClickListener(view -> searchTitles());
+        notice.addView(searchButton);
+        titleSearch.setOnEditorActionListener((view, action, event) -> {
             if (action != EditorInfo.IME_ACTION_SEARCH) return false;
-            openMovieBoxSearch();
+            searchTitles();
             return true;
         });
+        searchResults = new LinearLayout(this);
+        searchResults.setOrientation(LinearLayout.VERTICAL);
+        homeAlone = new TextView(this);
+        homeAlone.setText(HOME_ALONE + " (1990)\nFuente de reproducción pendiente");
+        homeAlone.setTextColor(Color.WHITE);
+        homeAlone.setTextSize(16);
+        homeAlone.setGravity(Gravity.CENTER);
+        homeAlone.setPadding(dp(12), dp(8), dp(12), dp(8));
+        homeAlone.setBackgroundColor(0xFF152634);
+        searchResults.addView(homeAlone);
+        emptyResults = new TextView(this);
+        emptyResults.setText("Sin coincidencias en el catálogo de prueba.");
+        emptyResults.setTextColor(0xFFB5C7DA);
+        emptyResults.setGravity(Gravity.CENTER);
+        emptyResults.setPadding(dp(12), dp(8), dp(12), dp(8));
+        searchResults.addView(emptyResults);
         pilotFilm = new Button(this);
         pilotFilm.setText("Reproducir " + PILOT_FILM_TITLE + "\nBlender Foundation · CC BY 3.0");
         pilotFilm.setAllCaps(false);
         pilotFilm.setOnClickListener(view -> {
-            if (!onHomeScreen() || playerAccess == null) return;
+            if (!onHomeScreen()) return;
             source = PILOT_FILM;
             subtitleTitle = PILOT_FILM_TITLE;
             approved = true;
             startPlayback();
         });
-        notice.addView(pilotFilm);
+        searchResults.addView(pilotFilm);
+        notice.addView(searchResults, new LinearLayout.LayoutParams(-1, -2));
         playButton = new Button(this);
         playButton.setText("Reproducir");
         playButton.setOnClickListener(view -> {
@@ -321,28 +341,36 @@ public final class ExternalPlaybackActivity extends Activity {
 
     private void showHome(String message, String action) {
         showNotice(message, true);
-        movieBoxTitle.setVisibility(View.VISIBLE);
-        movieBoxSearch.setVisibility(View.VISIBLE);
-        if (playerAccess != null) pilotFilm.setVisibility(View.VISIBLE);
+        titleSearch.setVisibility(View.VISIBLE);
+        searchButton.setVisibility(View.VISIBLE);
+        renderSearchResults();
         playButton.setText(playerAccess == null ? "Probar cambio de calidad" : "Probar vencimiento");
         if (action != null) showAccessAction(action);
     }
 
-    private void openMovieBoxSearch() {
-        String title = movieBoxTitle.getText().toString().trim();
-        if (title.isEmpty()) {
-            movieBoxTitle.setError("Escribe un título");
-            movieBoxTitle.requestFocus();
+    private void searchTitles() {
+        submittedTitle = titleSearch.getText().toString().trim().toLowerCase(Locale.ROOT);
+        renderSearchResults();
+        if (submittedTitle.isEmpty()) {
+            titleSearch.setError("Escribe un título");
+            titleSearch.requestFocus();
             return;
         }
-        Uri search = MOVIEBOX_SEARCH.buildUpon().appendQueryParameter("word", title).build();
-        try {
-            InputMethodManager keyboard = getSystemService(InputMethodManager.class);
-            if (keyboard != null) keyboard.hideSoftInputFromWindow(movieBoxTitle.getWindowToken(), 0);
-            startActivity(new Intent(Intent.ACTION_VIEW, search).addCategory(Intent.CATEGORY_BROWSABLE));
-        } catch (ActivityNotFoundException unavailable) {
-            status.setText("No hay un navegador disponible para abrir MovieBox.");
-        }
+        titleSearch.setError(null);
+        InputMethodManager keyboard = getSystemService(InputMethodManager.class);
+        if (keyboard != null) keyboard.hideSoftInputFromWindow(titleSearch.getWindowToken(), 0);
+    }
+
+    private void renderSearchResults() {
+        boolean searching = !submittedTitle.isEmpty();
+        boolean hasHomeAlone = searching && (HOME_ALONE.toLowerCase(Locale.ROOT).contains(submittedTitle)
+                || "mi pobre angelito".contains(submittedTitle) || "solo en casa".contains(submittedTitle)
+                || "homeballon".equals(submittedTitle));
+        boolean hasPilotFilm = searching && PILOT_FILM_TITLE.toLowerCase(Locale.ROOT).contains(submittedTitle);
+        searchResults.setVisibility(searching ? View.VISIBLE : View.GONE);
+        homeAlone.setVisibility(hasHomeAlone ? View.VISIBLE : View.GONE);
+        pilotFilm.setVisibility(hasPilotFilm ? View.VISIBLE : View.GONE);
+        emptyResults.setVisibility(searching && !hasHomeAlone && !hasPilotFilm ? View.VISIBLE : View.GONE);
     }
 
     @Override protected void onStart() {
@@ -1115,9 +1143,9 @@ public final class ExternalPlaybackActivity extends Activity {
     private void showNotice(String message, boolean canPlay) {
         status.setText(message);
         playButton.setVisibility(canPlay ? View.VISIBLE : View.GONE);
-        movieBoxTitle.setVisibility(View.GONE);
-        movieBoxSearch.setVisibility(View.GONE);
-        pilotFilm.setVisibility(View.GONE);
+        titleSearch.setVisibility(View.GONE);
+        searchButton.setVisibility(View.GONE);
+        searchResults.setVisibility(View.GONE);
         accessAction.setVisibility(View.GONE);
         notice.setVisibility(View.VISIBLE);
     }
@@ -1169,7 +1197,8 @@ public final class ExternalPlaybackActivity extends Activity {
 
     @Override protected void onSaveInstanceState(Bundle state) {
         super.onSaveInstanceState(state);
-        state.putString("movieBoxTitle", movieBoxTitle.getText().toString());
+        state.putString("titleSearch", titleSearch.getText().toString());
+        state.putString("submittedTitle", submittedTitle);
         state.putBoolean(APPROVED, approved);
         state.putBoolean("pilotFilm", PILOT_FILM.equals(source));
         boolean demo = source != null && "asset".equals(source.getScheme());

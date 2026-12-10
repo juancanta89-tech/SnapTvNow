@@ -53,45 +53,44 @@ public final class ExternalPlaybackTest {
         }
     }
 
-    @Test public void opensMovieBoxSearchInBrowser() {
+    @Test public void showsHomeAloneInsideSnapWithoutOpeningBrowser() {
         Intent launch = new Intent(target, ExternalPlaybackActivity.class).setAction(Intent.ACTION_MAIN);
         try (ActivityScenario<ExternalPlaybackActivity> scenario = ActivityScenario.launch(launch)) {
-            java.util.concurrent.atomic.AtomicReference<Intent> opened = new java.util.concurrent.atomic.AtomicReference<>();
+            java.util.concurrent.atomic.AtomicBoolean externalActivity = new java.util.concurrent.atomic.AtomicBoolean();
             Instrumentation.ActivityMonitor monitor = new Instrumentation.ActivityMonitor() {
                 @Override public Instrumentation.ActivityResult onStartActivity(Intent intent) {
-                    if (!Intent.ACTION_VIEW.equals(intent.getAction())) return null;
-                    opened.set(new Intent(intent));
+                    externalActivity.set(true);
                     return new Instrumentation.ActivityResult(android.app.Activity.RESULT_CANCELED, null);
                 }
             };
             instrumentation.addMonitor(monitor);
             try {
-                tap("Buscar en MovieBox");
+                tap("Buscar");
                 scenario.onActivity(activity -> {
                     android.widget.EditText field = (android.widget.EditText) activity.getCurrentFocus();
                     assertEquals("Escribe un título", field.getError().toString());
                 });
-                assertEquals(0, monitor.getHits());
-                String title = "Amélie & Home Alone + \u6620\u753b";
-                android.os.Bundle input = new android.os.Bundle();
-                input.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, " " + title + " ");
-                assertTrue(await("Título de película o serie").performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, input));
-                tap("Buscar en MovieBox");
-                instrumentation.waitForIdleSync();
-                Intent browser = opened.get();
-                assertNotNull("The search button opens a web link", browser);
-                assertTrue(browser.hasCategory(Intent.CATEGORY_BROWSABLE));
-                android.net.Uri uri = browser.getData();
-                assertNotNull(uri);
-                assertEquals("https", uri.getScheme());
-                assertEquals("www.mbp.pub", uri.getHost());
-                assertEquals("/index/search", uri.getPath());
-                assertEquals(java.util.Collections.singleton("word"), uri.getQueryParameterNames());
-                assertEquals(title, uri.getQueryParameter("word"));
+                searchFor("  HoMe Alo  ");
+                await("Home Alone (1990)\nFuente de reproducción pendiente");
+                scenario.onActivity(activity -> assertTrue(activity.playbackPlayer() == null));
+                scenario.recreate();
+                await("Home Alone (1990)\nFuente de reproducción pendiente");
+                searchFor("Mi pobre angelito");
+                await("Home Alone (1990)\nFuente de reproducción pendiente");
+                searchFor("No existe en el piloto");
+                await("Sin coincidencias en el catálogo de prueba.");
+                assertTrue("Searching never launches an external activity", !externalActivity.get());
             } finally {
                 instrumentation.removeMonitor(monitor);
             }
         }
+    }
+
+    private void searchFor(String title) {
+        android.os.Bundle input = new android.os.Bundle();
+        input.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, title);
+        assertTrue(await("Título de película o serie").performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, input));
+        tap("Buscar");
     }
 
     @Test public void playerStopsAtExpirationAndResumesAfterRenewal() throws Exception {
@@ -355,7 +354,8 @@ public final class ExternalPlaybackTest {
             };
             instrumentation.addMonitor(monitor);
             try {
-                // The linked device starts with no preferred Android player. One tap starts playback.
+                searchFor("Big Buck Bunny");
+                // One tap on the search result starts playback.
                 tap("Reproducir Big Buck Bunny\nBlender Foundation · CC BY 3.0");
                 awaitPlaybackAt(scenario, 400, 60_000, 40_000);
                 scenario.onActivity(activity -> {
@@ -614,7 +614,8 @@ public final class ExternalPlaybackTest {
     private AccessibilityNodeInfo find(AccessibilityNodeInfo node, String label) {
         if (node == null) return null;
         String name = label.toLowerCase(Locale.ROOT);
-        if (node.isVisibleToUser() && (matches(node.getContentDescription(), name) || matches(node.getText(), name))) return node;
+        if (node.isVisibleToUser() && (matches(node.getContentDescription(), name) || matches(node.getText(), name)
+                || (android.os.Build.VERSION.SDK_INT >= 26 && matches(node.getHintText(), name)))) return node;
         for (int index = 0; index < node.getChildCount(); index++) {
             AccessibilityNodeInfo result = find(node.getChild(index), label);
             if (result != null) return result;
