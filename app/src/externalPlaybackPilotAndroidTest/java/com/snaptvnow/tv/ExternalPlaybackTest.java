@@ -9,6 +9,7 @@ import android.content.Context;
 import android.content.Intent;
 import android.graphics.Bitmap;
 import android.graphics.Rect;
+import android.net.Uri;
 import android.os.SystemClock;
 import android.view.accessibility.AccessibilityNodeInfo;
 
@@ -254,6 +255,48 @@ public final class ExternalPlaybackTest {
                         + "ms resumed at " + resumedPosition + "ms");
             });
             awaitPlaybackAt(scenario, switchPosition[0] - 1_000, switchPosition[0] + 5_000);
+        }
+    }
+
+    @Test public void controlsNetworkPlaybackAfterAndroidHandoff() throws Exception {
+        org.junit.Assume.assumeTrue(BuildConfig.PLAYER_ACCESS_ORIGIN.startsWith("http://127.0.0.1:"));
+        String secret = InstrumentationRegistry.getArguments().getString("playerTestAdmin");
+        assertNotNull(secret);
+        String account = "/v1/admin/accounts/test-network-hls";
+        saveAccess(account, secret, System.currentTimeMillis() + 120_000, false);
+        String code = playerAccessRequest(account + "/code", secret, "POST", null).getString("code");
+        Intent handoff = new Intent(target, ExternalPlaybackActivity.class).setAction(Intent.ACTION_VIEW)
+                .setDataAndType(Uri.parse("http://127.0.0.1:8766/master.m3u8"), MimeTypes.APPLICATION_M3U8);
+        try (ActivityScenario<ExternalPlaybackActivity> scenario = ActivityScenario.launch(handoff)) {
+            tap("Reproducir");
+            await("Vincula este equipo para reproducir.");
+            scenario.onActivity(activity -> assertTrue(activity.playbackPlayer() == null));
+            enterPairingCode(code);
+            await("Pausar");
+            awaitPlaybackAt(scenario, 0, 8_000);
+            tap("Calidad actual");
+            await("Automático");
+            await("360p");
+            scenario.onActivity(activity -> assertTrue("Network HLS starts in adaptive mode",
+                    activity.playbackPlayer().getTrackSelectionParameters().overrides.isEmpty()));
+            tap("360p");
+            awaitVideoHeight(scenario, 360);
+            scenario.onActivity(activity -> activity.playbackPlayer().seekTo(6_000));
+            awaitPlaybackAt(scenario, 6_000, 9_000);
+            tap("Calidad actual");
+            tap("180p");
+            awaitVideoHeight(scenario, 180);
+            awaitPlaybackAt(scenario, 5_500, 14_000);
+
+            scenario.onActivity(activity -> activity.playbackPlayer().seekTo(2_000));
+            awaitPlaybackAt(scenario, 2_000, 4_000);
+            saveAccess(account, secret, System.currentTimeMillis() + 120_000, true);
+            await("Tu acceso a SNAPTVNOW Player está suspendido.", 24_000);
+            scenario.onActivity(activity -> assertTrue("Suspension releases the network video",
+                    activity.playbackPlayer() == null));
+            saveAccess(account, secret, System.currentTimeMillis() + 120_000, false);
+            tap("Volver a comprobar");
+            awaitPlaybackAt(scenario, 2_000, 28_000);
         }
     }
 
