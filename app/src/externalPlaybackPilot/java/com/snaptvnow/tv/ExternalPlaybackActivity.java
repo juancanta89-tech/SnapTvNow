@@ -65,6 +65,8 @@ import java.util.Locale;
 public final class ExternalPlaybackActivity extends Activity {
     private static final String APPROVED = "approved";
     private static final Uri MOVIEBOX_SEARCH = Uri.parse("https://www.mbp.pub/index/search");
+    private static final String PILOT_FILM_TITLE = "Big Buck Bunny";
+    private static final Uri PILOT_FILM = Uri.parse("https://test-streams.mux.dev/x36xhzz/x36xhzz.m3u8");
     private static final int PICK_SUBTITLES = 230;
     private static final int DELAY_STEP = 100;
     private static final int MAX_DELAY = 1500;
@@ -102,6 +104,7 @@ public final class ExternalPlaybackActivity extends Activity {
     private Button playButton;
     private EditText movieBoxTitle;
     private Button movieBoxSearch;
+    private Button pilotFilm;
     private Button accessAction;
     private PlayerAccessClient playerAccess;
     private long accessUntil;
@@ -152,6 +155,10 @@ public final class ExternalPlaybackActivity extends Activity {
         approved = source != null && ("content".equals(source.getScheme())
                 || (state != null && state.getBoolean(APPROVED)));
         if (state != null) {
+            if (state.getBoolean("pilotFilm") && Intent.ACTION_MAIN.equals(request.getAction())) {
+                source = PILOT_FILM;
+                approved = true;
+            }
             if (state.getBoolean("qualityDemo")) {
                 source = Uri.parse("asset:///quality-360.mp4");
                 approved = true;
@@ -239,6 +246,17 @@ public final class ExternalPlaybackActivity extends Activity {
             openMovieBoxSearch();
             return true;
         });
+        pilotFilm = new Button(this);
+        pilotFilm.setText("Reproducir " + PILOT_FILM_TITLE + "\nBlender Foundation · CC BY 3.0");
+        pilotFilm.setAllCaps(false);
+        pilotFilm.setOnClickListener(view -> {
+            if (!onHomeScreen() || playerAccess == null) return;
+            source = PILOT_FILM;
+            subtitleTitle = PILOT_FILM_TITLE;
+            approved = true;
+            startPlayback();
+        });
+        notice.addView(pilotFilm);
         playButton = new Button(this);
         playButton.setText("Reproducir");
         playButton.setOnClickListener(view -> {
@@ -305,6 +323,7 @@ public final class ExternalPlaybackActivity extends Activity {
         showNotice(message, true);
         movieBoxTitle.setVisibility(View.VISIBLE);
         movieBoxSearch.setVisibility(View.VISIBLE);
+        if (playerAccess != null) pilotFilm.setVisibility(View.VISIBLE);
         playButton.setText(playerAccess == null ? "Probar cambio de calidad" : "Probar vencimiento");
         if (action != null) showAccessAction(action);
     }
@@ -1098,6 +1117,7 @@ public final class ExternalPlaybackActivity extends Activity {
         playButton.setVisibility(canPlay ? View.VISIBLE : View.GONE);
         movieBoxTitle.setVisibility(View.GONE);
         movieBoxSearch.setVisibility(View.GONE);
+        pilotFilm.setVisibility(View.GONE);
         accessAction.setVisibility(View.GONE);
         notice.setVisibility(View.VISIBLE);
     }
@@ -1151,6 +1171,7 @@ public final class ExternalPlaybackActivity extends Activity {
         super.onSaveInstanceState(state);
         state.putString("movieBoxTitle", movieBoxTitle.getText().toString());
         state.putBoolean(APPROVED, approved);
+        state.putBoolean("pilotFilm", PILOT_FILM.equals(source));
         boolean demo = source != null && "asset".equals(source.getScheme());
         state.putBoolean("qualityDemo", demo);
         state.putBoolean("qualityDemoHd", demo && selectedLink != null);

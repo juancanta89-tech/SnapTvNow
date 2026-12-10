@@ -23,7 +23,7 @@ adb shell wm density 220
 adb shell am force-stop "$package"
 adb install app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
 test_class='com.snaptvnow.tv.ExternalPlaybackTest'
-tests="${test_class}#opensMovieBoxSearchInBrowser,${test_class}#switchesSeparateVideoFilesAndKeepsPlayingAtTheSamePoint,${test_class}#playerStopsAtExpirationAndResumesAfterRenewal,${test_class}#controlsNetworkPlaybackAfterAndroidHandoff"
+tests="${test_class}#opensMovieBoxSearchInBrowser,${test_class}#switchesSeparateVideoFilesAndKeepsPlayingAtTheSamePoint,${test_class}#playerStopsAtExpirationAndResumesAfterRenewal,${test_class}#controlsNetworkPlaybackAfterAndroidHandoff,${test_class}#playsFullLicensedFilmFromItsCardInOneTap"
 adb shell am instrument -w -r -e playerTestAdmin "$SNAP_PLAYER_TEST_ADMIN" -e class "$tests" \
     "$package.test/androidx.test.runner.AndroidJUnitRunner" | tee playback-test.log
-grep -Fx 'OK (4 tests)' playback-test.log
+grep -Fx 'OK (5 tests)' playback-test.log

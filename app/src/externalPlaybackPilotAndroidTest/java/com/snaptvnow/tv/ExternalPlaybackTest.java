@@ -335,6 +335,62 @@ public final class ExternalPlaybackTest {
         }
     }
 
+    @Test public void playsFullLicensedFilmFromItsCardInOneTap() throws Exception {
+        org.junit.Assume.assumeTrue(BuildConfig.PLAYER_ACCESS_ORIGIN.startsWith("http://127.0.0.1:"));
+        String secret = InstrumentationRegistry.getArguments().getString("playerTestAdmin");
+        assertNotNull(secret);
+        String account = "/v1/admin/accounts/test-one-touch-film";
+        saveAccess(account, secret, System.currentTimeMillis() + 180_000, false);
+        String code = playerAccessRequest(account + "/code", secret, "POST", null).getString("code");
+        Intent launch = new Intent(target, ExternalPlaybackActivity.class).setAction(Intent.ACTION_MAIN);
+        try (ActivityScenario<ExternalPlaybackActivity> scenario = ActivityScenario.launch(launch)) {
+            enterPairingCode(code);
+            await("Equipo vinculado. Puedes probar el vencimiento.");
+            java.util.concurrent.atomic.AtomicBoolean externalActivity = new java.util.concurrent.atomic.AtomicBoolean();
+            Instrumentation.ActivityMonitor monitor = new Instrumentation.ActivityMonitor() {
+                @Override public Instrumentation.ActivityResult onStartActivity(Intent intent) {
+                    externalActivity.set(true);
+                    return new Instrumentation.ActivityResult(android.app.Activity.RESULT_CANCELED, null);
+                }
+            };
+            instrumentation.addMonitor(monitor);
+            try {
+                // The linked device starts with no preferred Android player. One tap starts playback.
+                tap("Reproducir Big Buck Bunny\nBlender Foundation · CC BY 3.0");
+                awaitPlaybackAt(scenario, 400, 60_000, 40_000);
+                scenario.onActivity(activity -> {
+                    Player playing = activity.playbackPlayer();
+                    assertTrue("The card launches the full film", playing.getDuration() >= 540_000);
+                    assertTrue("The video surface is decoding video", playing.getVideoSize().height > 0);
+                    assertTrue("Adaptive selection is the default",
+                            playing.getTrackSelectionParameters().overrides.isEmpty());
+                });
+                tap("Calidad actual");
+                await("Automático");
+                tap("480p");
+                awaitVideoHeight(scenario, 480);
+                final long[] checkpoint = {0};
+                scenario.onActivity(activity -> {
+                    Player playing = activity.playbackPlayer();
+                    assertTrue("The quality change keeps the film playing", playing.getPlayWhenReady());
+                    checkpoint[0] = playing.getCurrentPosition();
+                });
+
+                saveAccess(account, secret, System.currentTimeMillis() + 120_000, true);
+                await("Tu acceso a SNAPTVNOW Player está suspendido.", 25_000);
+                scenario.onActivity(activity -> assertTrue("Suspension stops the film",
+                        activity.playbackPlayer() == null));
+                saveAccess(account, secret, System.currentTimeMillis() + 120_000, false);
+                tap("Volver a comprobar");
+                awaitPlaybackAt(scenario, checkpoint[0] - 500, checkpoint[0] + 35_000, 25_000);
+                assertTrue("The card never starts a browser or Android activity chooser", !externalActivity.get());
+                System.out.println("Full Big Buck Bunny HLS played in one tap, switched to 480p, stopped on suspension and resumed after reactivation.");
+            } finally {
+                instrumentation.removeMonitor(monitor);
+            }
+        }
+    }
+
     @Test public void changesSubtitlesIndependentlyOfAudioAndQuality() throws Exception {
         org.json.JSONObject available = new org.json.JSONObject()
                 .put("ja", 1).put("es", 5).put("en", 10).put("ea", 2).put("fr", 0)
@@ -437,7 +493,12 @@ public final class ExternalPlaybackTest {
     }
 
     private void awaitPlaybackAt(ActivityScenario<ExternalPlaybackActivity> scenario, long start, long end) {
-        long deadline = SystemClock.uptimeMillis() + 9_000;
+        awaitPlaybackAt(scenario, start, end, 9_000);
+    }
+
+    private void awaitPlaybackAt(ActivityScenario<ExternalPlaybackActivity> scenario, long start, long end,
+                                 long timeout) {
+        long deadline = SystemClock.uptimeMillis() + timeout;
         long[] position = {0};
         boolean[] playing = {false};
         while (SystemClock.uptimeMillis() < deadline) {
