@@ -1,4 +1,4 @@
-name: Check Ghost Whisperer catalog availability
+name: Verify repaired Ghost Whisperer on customer DNS
 on:
   push:
     branches: [diagnostics/ghost-catalog-20261211]
@@ -7,14 +7,14 @@ permissions: {}
 jobs:
   inventory:
     runs-on: ubuntu-24.04
-    timeout-minutes: 4
+    timeout-minutes: 12
     steps:
       - name: Verify current catalogs and finite Ghost samples with the existing QA line
         env:
           QA_PASSWORD: ${{ secrets.DIEGUITO2026_PASSWORD }}
         shell: python
         run: |
-          import http.client,json,os,re,time,unicodedata,urllib.parse
+          import hashlib,sys,http.client,json,os,re,time,unicodedata,urllib.parse
           HOST="api.snaptvnow.com"
           USER="dieguito2026"
           PASS=os.environ.get("QA_PASSWORD","")
@@ -36,50 +36,62 @@ jobs:
             if len(raw)>32000000:raise ValueError("catalog_too_large")
             return json.loads(raw)
            finally:c.close()
-          def main():
-           if not PASS:raise ValueError("qa_unconfigured")
-           auth=api();ui=auth.get("user_info",{})
-           emit(stage="auth",auth=ui.get("auth"),active=ui.get("active_cons"),limit=ui.get("max_connections"))
-           if ui.get("auth") not in (1,"1"):raise ValueError("auth_failed")
-           rows=api("get_series")
-           if not isinstance(rows,list):raise ValueError("catalog_invalid")
-           partial=[x for x in rows if isinstance(x,dict) and any(t in norm(x.get("name","")) for t in ["ghost","fantasm","almas","voces del mas"])]
-           exact=[x for x in rows if isinstance(x,dict) and any(t in norm(x.get("name","")) for t in ["ghost whisperer","entre fantasmas","almas perdidas","voces del mas alla","almas suspendidas"])]
-           emit(stage="standard",total=len(rows),exact=[{"name":x.get("name"),"id":safe(x.get("series_id")),"profile":{k:safe(v) for k,v in (x.get("smn_profile") or {}).items() if k in ("type","server","id")}} for x in exact],related=[{"name":x.get("name"),"id":safe(x.get("series_id"))} for x in partial[:35]])
-           own=api("get_exclusive_catalog")
-           rows=own.get("items",[]) if isinstance(own,dict) else []
-           found=[x for x in rows if isinstance(x,dict) and ("ghost" in norm(x.get("exclusive_id","")) or "entre fantasmas" in norm(x.get("name","")))]
-           emit(stage="own_catalog",total=len(rows),matches=[{"name":x.get("name"),"id":safe(x.get("exclusive_id"))} for x in found])
-           for x in found[:1]:
-            sid=x.get("exclusive_id")
-            if not re.fullmatch(r"[a-zA-Z0-9_.-]{1,150}",str(sid)):raise ValueError("series_id_invalid")
-            d=api("get_exclusive_series_info",series_id=sid);groups=d.get("episodes",{})
-            if not isinstance(groups,dict):raise ValueError("episodes_invalid")
-            eps=[e for rr in groups.values() if isinstance(rr,list) for e in rr if isinstance(e,dict)]
-            emit(stage="own_detail",id=sid,season_counts={str(s):len(v) for s,v in groups.items() if isinstance(v,list)},options=[{"id":safe(e.get("exclusive_id")),"season":e.get("season"),"episode":e.get("episode_num"),"title":str(e.get("title",""))[:180]} for e in eps])
-            if int(ui.get("active_cons",-1))!=0:emit(stage="playback",state="skipped_account_busy");continue
-            until=time.monotonic()+175
-            for e in eps[:20]:
-             if time.monotonic()>until:emit(stage="playback",state="time_budget");break
-             eid=e.get("exclusive_id","");ext=e.get("container_extension","mp4")
-             if ext in ("mp4","m3u8","mkv","webm","m4v","mov"):continue
-             ext="m3u8"
-             if not re.fullmatch(r"[a-zA-Z0-9_.-]{1,150}",str(eid)) or ext not in ("mp4","m3u8","mkv","webm","m4v","mov"):emit(stage="sample",id=safe(eid),error="invalid_descriptor");continue
-             path="/exclusive/"+USER+"/"+urllib.parse.quote(PASS,safe="")+"/"+eid+"."+ext
-             start=time.monotonic()
-             try:
-              c,r=request(path,timeout=8,headers={"Range":"bytes=0-1023"})
+          MANIFEST={"ghost-whisperer-s1e1-e6":[502778775,[0,"144a25e02b8bd4cfacf710867376c5acf9ec3616031a00543e5c1d4c57394d00"],[251330560,"5f200cfee995ed10d8988f12b32cd0379d18bd33a8ef951183fc51d84f174f3c"],[502713239,"9293a6b790615ffe84a97fa3425df4a67a76ad9f6151d65e200d204a0b8ada9f"]],"ghost-whisperer-s1e7-e12":[528295338,[0,"9d5c9437f3da4e4f2a6919c9186daefebd5698d69fd37f116be0cd2d4d21da4a"],[264110080,"51692af3674d344b03ca4ade600a443e3ddac29159933800e8008607e9167d11"],[528229802,"e4dc36594373cb2a37205e011bcfe0cf4c0405ff514ce698be049f12c678b70f"]],"ghost-whisperer-s1e13-e18":[524749429,[0,"c5a91f09ff5a299bfebdb3ce0d023cd6148158fc7fe3f545a18ec65442a10f9b"],[262340608,"09f167b4d92389da898d130630c4d1a081e48a17f36f341ac22b96a284174891"],[524683893,"0c543f2448c11adbcc936b3f2b8b44e711fac8794d3d097153f4468bd4a0fdfd"]],"ghost-whisperer-s1e19-e22":[367325251,[0,"13cbbcaf3477a97a6fe19ec4f214d920462062324ab6e43425dfffc442c1dbe0"],[183631872,"463f1bfbb6410d8cf2b905509a5e6d15ae4b4f82a6aa3795b1d80e22f20b1503"],[367259715,"c4f7b6b977640e4e9236d1e72e4dbd74a9f0b299e03d9f9a9ca92bce775411fd"]],"ghost-whisperer-s2e1-e6":[900988986,[0,"d8262ac7aa7e3e9a465eacd4d33083c04abf8bd9b70cc4312bed7beebbb91623"],[450494464,"1625367c357fd04faf975288fba72f0c1dec348f54627909338d2171c216c378"],[900923450,"f92ab1cf102d6c0482340fee635f295b0cf7b18569a679e0f9708054e3109a88"]],"ghost-whisperer-s2e7-e12":[874173216,[0,"17a78005c8282389dc65bc8100345ded48e972714b1be26cee197244ed1819e2"],[437059584,"1a67599f985528fb5e62542814465380671d8f41104fe9f14a8ba1401f201c0c"],[874107680,"dec33ec4c4de6e41d27aa8179059b5a995ed2ba6e50d8e5fcbdebc3baa17d649"]],"ghost-whisperer-s2e13-e18":[866514350,[0,"d620480b989d5947bcff79c4e79255d15b0a4b48d8714e2941c39cb1eb97e9a9"],[433192960,"109097f1e932453511db6f207e0266815ee0b947147fefb804e2938ae57a84b5"],[866448814,"b4252b6422c376d04a53e98f90fc1f505f8da6acdabdbc4d02c43d92407dc1eb"]],"ghost-whisperer-s2e19-e22":[566438553,[0,"2e47702b6dd479040c1c5c6400a861b443f52d0aa49e338b9a4ef041eeb4d75b"],[283181056,"4a88bd02a294b90af85987acc78d4b8a1abdbdfa72e80f5786d9e4f7e392257d"],[566373017,"b46df05c45aa29b34b088b85a5b4ce869e79cb97f7661a70f9d231730ceb7cf3"]],"ghost-whisperer-s3e1-e6":[525698752,[0,"3429828ae2e94a6dfdf86e273246373628d8a96e4464a5ff1d517c1dc5da6f19"],[262799360,"0dc35652789165b3616bcf02494d2b3a16ec054c5dde3a2d38a44f4095806fd0"],[525633216,"73fc83ccc889adc668b3cc1fe563275f0ead926d7ccd471b8312f43722782e6d"]],"ghost-whisperer-s3e7-e12":[552327049,[0,"d4b4719bb1cc3a654b96d6a094b64d09d8f9555fac53f15b6ee7a2727a4d4f9b"],[276103168,"b5321233ff1d52fd03729a4ea9ba2f73e50bef508fcc65eb23cfc451fb6d136b"],[552261513,"98a10d71bcd704773f4adead494799c37625d420a61d9c38545a6edcfbb2cf80"]],"ghost-whisperer-s3e13-e18":[518469385,[0,"fd42d48d2de2c97f1894b2d342ff38517f9cf9b1fe15e946d199fcb5378c890b"],[259194880,"9debbc29af2a29e99edac6d7e64ceabea76e5333a64508ae8dfae8ff16004ab3"],[518403849,"c4ca183abf4932f70bfb0868330a80ee3efa995372d3bcff5c474dfc6d350aa5"]],"ghost-whisperer-s4e1-e6":[922829578,[0,"963488b36ed87f1546a9be562ad02fa27b8c1e638cd9a18fd5d8ddcb3efc5cd8"],[461373440,"54511ed8ad7fef55b0e8b60587480f5359a6292dfe8c06afe2a25dae52e4dff5"],[922764042,"c6bec216fd8e01dd051a21b0783d063ca617e49706fa8e78da023df9a1150ec3"]],"ghost-whisperer-s4e7-e12":[906271736,[0,"3461add0d23146baf248c59639add99d8633b7d529a86a7d82aa808082831da8"],[453115904,"cbc0a6774b66735b0e31be98648106d409ac878a1af165d5effa2dcdae73f647"],[906206200,"d40f7164be863aa5380f0ce50ec353b7117303401c1ef3659bb21089a9cc43c2"]],"ghost-whisperer-s4e13-e18":[870388852,[0,"ac32437812996557b6bd29ed5cc43a802a75ea2e892c05373584582f7098f3b5"],[435159040,"437d8e9c630abe0ac7fe0815d879383c4df000cc7aee85aae284d8a6c6ee9805"],[870323316,"699ad2d818462b2333bf14e50561550a3354010065749bae8148f8d679ff087e"]],"ghost-whisperer-s4e19-e22":[582204518,[0,"58cf336d46312b987ed58a726a31bc90605d2a1a0a80537f1720b101768ed63b"],[291045376,"2d7da89e2bc59a303f0caa4163db7c1597c1a17285de685e762d5ad06d62df09"],[582138982,"58bd5db4fc88e2202cbbaaf8e02a688c30a2fd8e27709859eb2b64b68b03abb9"]],"ghost-whisperer-s5e1-e6":[942751577,[0,"03942828f496629a2bd9593f28a0d77c834bd1d4c589507cd3cd6c2049843fad"],[471334912,"0eb2c699ecb48457a388dcab46119514cc6765c1dc6363d15563002413b54354"],[942686041,"82a334b80ad927aa8d6557c65ed3e8c2e807d3309b2e4443d44613e560228e4a"]],"ghost-whisperer-s5e7-e12":[770477749,[0,"32c0cf63c6b6c403b3c15e40a64366b469238e874c8c925b915fa11b0c9af2c9"],[385220608,"54ebd389d283bd4c2daa3c9a4d074d20116eb49b60ade083b8b7180c0e8b91b8"],[770412213,"ff0433e8a96b7a4e481a965cd9687a9d000887e34843190e93b73a65d72871d1"]],"ghost-whisperer-s5e13-e18":[814577077,[0,"84f9ebdba5b36070574f8a4053e192703961417db9d7b7fa2860d817a102cfcd"],[407240704,"69374d3b9099013391f8fb12e78789bfbf3dd5cbafa8600f7536492ec2a8023f"],[814511541,"a77af152f1c801f3dea2bde8b52dbaded7534102fec2d0b0b8fa5200fde8f7c4"]],"ghost-whisperer-s5e19-e22":[582527158,[0,"60905d91fec91a79e2dabc816838c44995c960dd975c3ad6c2ef0a3403995e64"],[291241984,"aec68a2628411e64efdebcd15ab612345e3efd57fc83ce18c821b3714e804440"],[582461622,"cc4dc0fbf70da9f1067fbec1088ac67e31e7c64e4bd5f2da0a0050acb2838921"]],"ghost-whisperer-s1e1":[192517424,[0,"066494477d410d95a9bfb27a6aa08d7d9556b90e57d2d0e4e57e16d5fde42ac4"],[96256000,"aa9136a9fa1b54f77c6148ed8823d654b6fc5a2c35e3f9b9f2c8a7077df5b42d"],[192451888,"43d9dab68bb6e95fb86d56128f005e5895d7610279ff466cc1eeb41283120011"]]}
+          def probe(path,start,total,digest):
+              length=65536
+              c,r=request(path,timeout=25,headers={"Range":f"bytes={start}-{start+length-1}"})
               try:
-               b=r.read(1024)
-               error=r.getheader("X-SMN-Error-Code")
-               if r.status>=400:
-                try:
-                 j=json.loads(b);error=j.get("error") if isinstance(j,dict) else error
-                except:pass
-               emit(stage="sample",id=safe(eid),http=r.status,bytes=len(b),mp4=len(b)>8 and b[4:8]==b"ftyp",hls=b.lstrip().startswith(b"#EXTM3U"),error=safe(error) if error else None,seconds=round(time.monotonic()-start,2))
-              finally:c.close()
-             except Exception as err:emit(stage="sample",id=safe(eid),error=type(err).__name__,seconds=round(time.monotonic()-start,2))
-           emit(stage="complete",production_changed=False)
-          try:main()
-          except Exception as e:emit(stage="end",error=safe(str(e)) if isinstance(e,ValueError) else type(e).__name__)
-          
+                  chunk=r.read(length)
+                  code=None
+                  if r.status>=400:
+                      try: code=safe(json.loads(chunk).get("error",""))
+                      except (ValueError,AttributeError): pass
+                  valid_range=r.getheader("Content-Range")==f"bytes {start}-{start+length-1}/{total}"
+                  magic=(chunk[4:8]==b"ftyp") if start==0 else None
+                  same=hashlib.sha256(chunk).hexdigest()==digest
+                  return {"status":r.status,"bytes":len(chunk),"range":valid_range,"hash":same,"mp4":magic,"error":code,"passed":r.status==206 and valid_range and same and magic is not False}
+              finally:
+                  c.close()
+          def main():
+              if not PASS: raise ValueError("qa_unconfigured")
+              user_info=api()["user_info"]
+              if str(user_info.get("auth"))!="1" or int(user_info.get("active_cons",-1))!=0: raise ValueError("qa_unavailable")
+              own=api("get_exclusive_series_info",series_id="ghost-whisperer-2005")
+              direct={e["exclusive_id"]:e for season in own["episodes"].values() for e in season}
+              cats=api("get_series_categories")
+              cats=[str(c["category_id"]) for c in cats if c.get("category_name")=="SERIES-SOBRENATURAL"]
+              shows=api("get_series")
+              series=[s for s in shows if str(s.get("category_id")) in cats and "entre fantasmas" in norm(s.get("name",""))]
+              native={}
+              if len(series)==1 and str(series[0]["series_id"]).isdigit():
+                  detail=api("get_series_info",series_id=str(series[0]["series_id"]))
+                  for season in detail.get("episodes",{}).values():
+                      for ep in season:
+                          id_=ep.get("smn_profile",{}).get("episodeId")
+                          if id_ in MANIFEST and str(ep.get("id","")).isdigit(): native[id_]=ep
+              emit(stage="catalog",native_matches=len(series),name=series[0]["name"] if len(series)==1 else None,category="SERIES-SOBRENATURAL" if cats else None,own_count=len(direct),native_count=len(native),native_seasons=sorted({int(e["season"]) for e in native.values()}))
+              ok=0
+              account=urllib.parse.quote(USER,safe="")+"/"+urllib.parse.quote(PASS,safe="")+"/"
+              for eid,(total,*samples) in MANIFEST.items():
+                  for index,(start,digest) in enumerate(samples):
+                      route="series" if index!=1 else "exclusive"
+                      record=native.get(eid) if route=="series" else direct.get(eid)
+                      if not record or record.get("container_extension")!="mp4":
+                          emit(stage="sample",id=eid,part=index,route=route,passed=False,error="descriptor_missing")
+                          continue
+                      rid=str(record["id"]) if route=="series" else eid
+                      path="/"+route+"/"+account+rid+".mp4"
+                      for attempt in (1,2):
+                          try: result=probe(path,start,total,digest)
+                          except Exception as exc: result={"passed":False,"error":type(exc).__name__}
+                          if result["passed"] or attempt==2 or result.get("status") not in (None,429,502,503,504): break
+                          time.sleep(0.8)
+                      ok+=int(result["passed"])
+                      emit(stage="sample",id=eid,part=index,route=route,attempt=attempt,**result)
+              emit(stage="summary",passed=ok,expected=60)
+              return ok==60 and set(native)==set(direct)==set(MANIFEST)
+          try: success=main()
+          except Exception as exc:
+              emit(stage="end",error=safe(str(exc)) if isinstance(exc,ValueError) else type(exc).__name__)
+              success=False
+          sys.exit(0 if success else 1)
