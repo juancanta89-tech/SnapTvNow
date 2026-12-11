@@ -1,0 +1,76 @@
+name: Check Meridiano DNS startup
+on:
+  push:
+    branches: [diagnostics/meridiano-start-20261211]
+    paths: [.github/workflows/meridiano-qa.yml]
+permissions: {}
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 4
+    steps:
+      - name: Prepare local media inspector
+        run: |
+          if ! command -v ffprobe >/dev/null; then
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq --no-install-recommends ffmpeg >/dev/null
+          fi
+      - name: Read and play the requested channel with the service QA line
+        env:
+          QA_PASSWORD: ${{ secrets.DIEGUITO2026_PASSWORD }}
+        shell: python
+        run: |
+          import http.client,json,os,re,time,subprocess,urllib.parse
+          HOST="api.snaptvnow.com"
+          USER="dieguito2026"
+          PASS=os.environ.get("QA_PASSWORD","")
+          UA="SNAPTVNOW-Operations-Channel-Check/1.0"
+          def emit(**x): print(json.dumps(x),flush=True)
+          def request(path,fields=None,timeout=25):
+           c=http.client.HTTPSConnection(HOST,timeout=timeout)
+           try:
+            c.request("POST" if fields is not None else "GET",path,body=urllib.parse.urlencode(fields) if fields is not None else None,headers={"Content-Type":"application/x-www-form-urlencoded","User-Agent":UA,"Accept-Encoding":"identity"})
+            return c,c.getresponse()
+           except: c.close();raise
+          def api(action=""):
+           c,r=request("/player_api.php",{"username":USER,"password":PASS,"action":action})
+           try:
+            if r.status!=200: emit(stage="catalog",http=r.status);raise ValueError("api_failed")
+            b=r.read(32000001)
+            if len(b)>32000000: raise ValueError("catalog_size")
+            return json.loads(b)
+           finally:c.close()
+          try:
+           if not PASS: raise ValueError("qa_unconfigured")
+           auth=api();ui=auth.get("user_info",{})
+           emit(stage="account",auth=ui.get("auth"),active=ui.get("active_cons"),limit=ui.get("max_connections"))
+           rows=api("get_live_streams")
+           if not isinstance(rows,list):raise ValueError("catalog_invalid")
+           found=[x for x in rows if isinstance(x,dict) and "meridiano" in str(x.get("name","")).lower()]
+           emit(stage="catalog",total=len(rows),matches=[{"id":str(x.get("stream_id",""))[:16],"number":x.get("num"),"profile":{k:v for k,v in (x.get("smn_profile") or {}).items() if k in ("type","server","id") and re.fullmatch(r"[A-Za-z0-9_.-]{1,70}",str(v))},"format":str(x.get("container_extension",""))[:8]} for x in found])
+           if not found: raise ValueError("channel_absent")
+           if int(ui.get("active_cons",-1))!=0: raise ValueError("qa_in_use")
+           x=found[-1];sid=str(x.get("stream_id",""))
+           if not re.fullmatch(r"[0-9]{1,16}",sid):raise ValueError("channel_id")
+           path="/live/"+USER+"/"+urllib.parse.quote(PASS,safe="")+"/"+sid+".ts"
+           start=time.monotonic();c,r=request(path,timeout=30)
+           try:
+            info={"stage":"play","id":sid,"http":r.status,"headers_s":round(time.monotonic()-start,1),"redirect":bool(r.getheader("location")),"content_type":str(r.getheader("content-type","")).split(";")[0][:60],"error":r.getheader("X-SMN-Error-Code")}
+            if not 200<=r.status<300:emit(**info)
+            else:
+             b=bytearray();end=time.monotonic()+18
+             while time.monotonic()<end and len(b)<14000000:
+              z=r.read1(65536)
+              if not z:break
+              b.extend(z)
+             info.update(bytes=len(b),seconds=round(time.monotonic()-start,1),ts=any(b[k:k+1]==b"G" and b[k+188:k+189]==b"G" and b[k+376:k+377]==b"G" for k in range(min(188,len(b)))))
+             if info["ts"]:
+              p=subprocess.run(["ffprobe","-v","fatal","-protocol_whitelist","pipe","-f","mpegts","-i","pipe:0","-show_entries","stream=codec_name,codec_type,width,height","-of","json"],input=b,capture_output=True,timeout=25)
+              try:
+               streams=json.loads(p.stdout).get("streams",[])
+               info["streams"]=[{k:v for k,v in s.items() if k in ("codec_name","codec_type","width","height")} for s in streams]
+              except:info["streams"]=[]
+             emit(**info)
+           finally:c.close()
+          except Exception as e:emit(stage="end",reason=type(e).__name__,code=str(e) if isinstance(e,ValueError) and re.fullmatch(r"[a-z_]{1,40}",str(e)) else "unavailable")
+          
