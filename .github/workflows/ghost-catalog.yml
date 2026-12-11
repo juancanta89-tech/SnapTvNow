@@ -1,0 +1,67 @@
+name: Check Ghost Whisperer catalog availability
+on:
+  push:
+    branches: [diagnostics/ghost-catalog-20261211]
+    paths: [.github/workflows/ghost-catalog.yml]
+permissions: {}
+jobs:
+  inventory:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 4
+    steps:
+      - name: Read series metadata with the existing QA account
+        env:
+          QA_PASSWORD: ${{ secrets.DIEGUITO2026_PASSWORD }}
+        shell: python
+        run: |
+          import http.client,json,os,re,unicodedata,urllib.parse
+          HOST="api.snaptvnow.com"
+          USER="dieguito2026"
+          PASSWORD=os.environ.get("QA_PASSWORD","")
+          def emit(**x): print(json.dumps(x,ensure_ascii=False),flush=True)
+          def norm(x): return "".join(c for c in unicodedata.normalize("NFKD",str(x)) if not unicodedata.combining(c)).lower()
+          terms=["ghost whisperer","entre fantasmas","almas perdidas","voces del mas alla","almas suspendidas"]
+          def match(x): return any(t in norm(x) for t in terms)
+          def api(action="",**extra):
+           c=http.client.HTTPSConnection(HOST,timeout=30)
+           try:
+            data=dict(username=USER,password=PASSWORD,action=action,**extra)
+            c.request("POST","/player_api.php",body=urllib.parse.urlencode(data),headers={"Content-Type":"application/x-www-form-urlencoded","User-Agent":"SNAPTVNOW-Catalog-Read-Only/1","Accept-Encoding":"identity"})
+            r=c.getresponse()
+            if r.status!=200: raise ValueError("http_"+str(r.status))
+            b=r.read(32000001)
+            if len(b)>32000000: raise ValueError("catalog_too_large")
+            return json.loads(b)
+           finally:c.close()
+          def safe(x): return re.sub(r"[^a-zA-Z0-9_.-]","",str(x))[:100]
+          def profile(x):
+           p=x.get("smn_profile") or {}
+           return {k:safe(p[k]) for k in ("type","server","id") if k in p}
+          def detail(action,series_id,label):
+           try:
+            d=api(action,series_id=series_id)
+            ep=d.get("episodes",{})
+            if not isinstance(ep,dict): raise ValueError("episodes_invalid")
+            counts={str(s):len(rows) for s,rows in ep.items() if isinstance(rows,list)}
+            titles={str(s):[str(x.get("title",""))[:180] for x in rows if isinstance(x,dict)][:30] for s,rows in ep.items() if isinstance(rows,list)}
+            emit(stage="detail",source=label,id=safe(series_id),seasons=counts,total_options=sum(counts.values()),episode_titles=titles)
+           except Exception as e:emit(stage="detail_error",source=label,error=safe(str(e)) if isinstance(e,ValueError) else type(e).__name__)
+          try:
+           if not PASSWORD:raise ValueError("qa_unconfigured")
+           a=api();u=a.get("user_info",{});emit(stage="auth",auth=u.get("auth"),status=u.get("status"))
+           if u.get("auth") not in (1,"1"):raise ValueError("auth_failed")
+           for action,label in [("get_series","dns_standard"),("get_exclusive_catalog","dns_own")]:
+            try:
+             d=api(action);rows=d.get("items",[]) if isinstance(d,dict) else d
+             if not isinstance(rows,list):raise ValueError("catalog_invalid")
+             found=[x for x in rows if isinstance(x,dict) and match(x.get("name",""))]
+             emit(stage="catalog",source=label,total=len(rows),matches=[{"name":str(x.get("name",""))[:200],"id":safe(x.get("series_id",x.get("exclusive_id",""))),"category_id":safe(x.get("category_id","")),"profile":profile(x)} for x in found])
+             for x in found[:8]:
+              sid=x.get("series_id",x.get("exclusive_id",""))
+              if re.fullmatch(r"[a-zA-Z0-9_.-]{1,150}",str(sid)):
+               detail("get_series_info" if action=="get_series" else "get_exclusive_series_info",sid,label)
+            except Exception as e:emit(stage="catalog_error",source=label,error=safe(str(e)) if isinstance(e,ValueError) else type(e).__name__)
+           emit(stage="complete",read_only=True,playback_started=False)
+          except Exception as e:
+           emit(stage="end",error=safe(str(e)) if isinstance(e,ValueError) else type(e).__name__)
+          
