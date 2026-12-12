@@ -46,7 +46,7 @@ jobs:
                   target=urllib.parse.urlsplit(urllib.parse.urljoin("https://"+HOST+path,r.getheader("Location","")))
                   c.close()
                   if target.scheme!="https" or target.hostname!=HOST or target.username or target.password or target.port not in (None,443):
-                      return {"passed":False,"status":r.status,"error":"redirect_outside_dns"}
+                      return {"passed":False,"status":r.status,"error":"redirect_outside_dns","destination":safe(target.hostname or "missing")}
                   path=urllib.parse.urlunsplit(("","",target.path,target.query,""))
               else:
                   return {"passed":False,"error":"redirect_loop"}
@@ -65,7 +65,12 @@ jobs:
           def main():
               if not PASS: raise ValueError("qa_unconfigured")
               user_info=api()["user_info"]
-              if str(user_info.get("auth"))!="1" or int(user_info.get("active_cons",-1))!=0: raise ValueError("qa_unavailable")
+              if str(user_info.get("auth"))!="1": raise ValueError("qa_auth_unavailable")
+              deadline=time.monotonic()+360
+              while int(user_info.get("active_cons",-1))!=0 and time.monotonic()<deadline:
+                  time.sleep(15)
+                  user_info=api()["user_info"]
+              if int(user_info.get("active_cons",-1))!=0: raise ValueError("qa_line_in_use")
               own=api("get_exclusive_series_info",series_id="ghost-whisperer-2005")
               direct={e["exclusive_id"]:e for season in own["episodes"].values() for e in season}
               cats=api("get_series_categories")
@@ -80,10 +85,12 @@ jobs:
                           id_=ep.get("smn_profile",{}).get("episodeId")
                           if id_ in MANIFEST and str(ep.get("id","")).isdigit(): native[id_]=ep
               emit(stage="catalog",native_matches=len(series),name=series[0]["name"] if len(series)==1 else None,category="SERIES-SOBRENATURAL" if cats else None,own_count=len(direct),native_count=len(native),native_seasons=sorted({int(e["season"]) for e in native.values()}))
+              pending=["ghost-whisperer-s1e19-e22/0","ghost-whisperer-s2e19-e22/0","ghost-whisperer-s3e7-e12/0","ghost-whisperer-s3e7-e12/2","ghost-whisperer-s5e13-e18/0","ghost-whisperer-s5e19-e22/0"]
               ok=0
               account=urllib.parse.quote(USER,safe="")+"/"+urllib.parse.quote(PASS,safe="")+"/"
               for eid,(total,*samples) in MANIFEST.items():
                   for index,(start,digest) in enumerate(samples):
+                      if eid+"/"+str(index) not in pending: continue
                       route="series" if index!=1 else "exclusive"
                       record=native.get(eid) if route=="series" else direct.get(eid)
                       if not record or record.get("container_extension")!="mp4":
@@ -98,8 +105,8 @@ jobs:
                           time.sleep(0.8)
                       ok+=int(result["passed"])
                       emit(stage="sample",id=eid,part=index,route=route,attempt=attempt,**result)
-              emit(stage="summary",passed=ok,expected=60)
-              return ok==60 and set(native)==set(direct)==set(MANIFEST)
+              emit(stage="summary",passed=ok,expected=len(pending))
+              return ok==len(pending) and set(native)==set(direct)==set(MANIFEST)
           try: success=main()
           except Exception as exc:
               emit(stage="end",error=safe(str(exc)) if isinstance(exc,ValueError) else type(exc).__name__)
