@@ -40,7 +40,7 @@ jobs:
               for hop in range(4):
                   c=http.client.HTTPSConnection(HOST,timeout=48)
                   try:
-                      c.request(method,path,headers={"Accept-Encoding":"identity",**(headers or {})})
+                      c.request(method,path,headers={"User-Agent":"SNAPTVNOW-QA-LQSA-Seek/1.0", "Accept-Encoding":"identity",**(headers or {})})
                       r=c.getresponse()
                       if r.status in (301,302,303,307,308):
                           dest=urllib.parse.urlsplit(urllib.parse.urljoin("https://"+HOST+path,r.getheader("Location","")))
@@ -78,10 +78,9 @@ jobs:
                   break
               if len(episodes)!=3:
                   emit(stage="missing",episodes=sorted(set([4,5,6])-set(episodes)));return False
-              limit=time.monotonic()+245
-              while int(info.get("active_cons",-1))!=0 and time.monotonic()<limit:
-                  time.sleep(12);info=api()["user_info"]
-              if int(info.get("active_cons",-1))!=0: raise ValueError("qa_busy")
+              current=int(info["active_cons"]); maximum=int(info["max_connections"])
+              emit(stage="capacity",active=current,maximum=maximum)
+              if not 0<=current<maximum: raise ValueError("qa_at_capacity")
               for ep in episodes.values():
                   assert str(ep["smn_profile"].get("episodeId"))==str(990017000+int(ep["episode_num"]))
               total_passed=0
