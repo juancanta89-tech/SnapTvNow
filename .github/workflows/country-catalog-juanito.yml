@@ -32,7 +32,7 @@ jobs:
           COUNTRIES = ("COLOMBIA", "CHILE", "ECUADOR", "MEXICO")
           GENRES = ("REALITY LIVE", "DEPORTES", "CINE Y SERIES", "DOCUMENTALES", "INFANTILES", "NOVELAS")
           
-          def api(action=None, folder=None):
+          def api(action=None, folder=None, series=None):
               fields = {"username": USERNAME, "password": os.environ["QA_PASSWORD"]}
               if not fields["password"]:
                   raise RuntimeError("missing QA login")
@@ -40,6 +40,8 @@ jobs:
                   fields["action"] = action
               if folder is not None:
                   fields["category_id"] = str(folder)
+              if series is not None:
+                  fields["series_id"] = str(series)
               for attempt in range(3):
                   con = http.client.HTTPSConnection(HOST, timeout=32)
                   try:
@@ -87,6 +89,31 @@ jobs:
               summary = {"login":True,"total":info(streams),"countries":{},"names_with_canales":sum("CANALES" in n.split() for n,_ in raw_names),
                          "genres":[g for g in GENRES if any(n==g for n,_ in raw_names)],"stage":STAGE}
               failures = []
+              meridiano = sorted(str(r["stream_id"]) for r in streams if "MERIDIANO" in normalize(r.get("name")))
+              shows = api("get_series")
+              categories = api("get_series_categories")
+              ghost_cats = {str(c["category_id"]) for c in categories if normalize(c.get("category_name"))=="SERIES SOBRENATURAL"}
+              ghost_rows = [r for r in shows if str(r.get("category_id")) in ghost_cats and "ENTRE FANTASMAS" in normalize(r.get("name"))]
+              lqsa_rows = [r for r in shows if normalize(r.get("name"))=="LA QUE SE AVECINA"]
+              def episode_map(show):
+                  details=api("get_series_info", series=show["series_id"])
+                  return details.get("episodes") or {}
+              ghost = {}
+              if len(ghost_rows)==1:
+                  ghost = {season:sorted(str(e["id"]) for e in eps) for season,eps in episode_map(ghost_rows[0]).items() if eps}
+              lqsa = []
+              for row in lqsa_rows:
+                  episodes=episode_map(row).get("17",[])
+                  fixed={int(e["episode_num"]):str(e["id"]) for e in episodes if int(e.get("episode_num") or 0) in (4,5,6)}
+                  if len(fixed)==3: lqsa.append(fixed)
+              repairs={"meridiano_ids":meridiano,"ghost_seasons":len(ghost),"ghost_episodes":sum(map(len,ghost.values())),
+                       "ghost_ids":hashlib.sha256(json.dumps(ghost,sort_keys=True).encode()).hexdigest(),
+                       "lqsa_season17":lqsa}
+              summary["repairs"]=repairs
+              if not meridiano or not ghost or not lqsa:
+                  failures.append("preserved catalog entries")
+              if BASELINE.get("total") != summary["total"]:
+                  failures.append("full channel identifier set")
               for country in COUNTRIES:
                   alias = country + (" GEO BLOQUEO" if country=="CHILE" else " LOCAL")
                   source = [(label,cid) for label,cid in cleaned if label in (country,alias)]
