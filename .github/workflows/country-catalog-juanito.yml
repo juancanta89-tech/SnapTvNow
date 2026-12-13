@@ -104,7 +104,7 @@ jobs:
               lqsa = []
               for row in lqsa_rows:
                   episodes=episode_map(row).get("17",[])
-                  fixed={int(e["episode_num"]):str(e["id"]) for e in episodes if int(e.get("episode_num") or 0) in (4,5,6)}
+                  fixed={str(int(e["episode_num"])):str(e["id"]) for e in episodes if int(e.get("episode_num") or 0) in (4,5,6)}
                   if len(fixed)==3: lqsa.append(fixed)
               repairs={"meridiano_ids":meridiano,"ghost_seasons":len(ghost),"ghost_episodes":sum(map(len,ghost.values())),
                        "ghost_ids":hashlib.sha256(json.dumps(ghost,sort_keys=True).encode()).hexdigest(),
