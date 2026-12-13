@@ -1,4 +1,4 @@
-name: Verify public country folders on the customer DNS
+name: Verify the deployed country catalog on the customer DNS
 on:
   push:
     branches: [diagnostics/country-catalog-juanito-20261213]
@@ -9,7 +9,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 7
     steps:
-      - name: Compare the four countries using the existing QA account
+      - name: Verify production release 536 with the existing QA account
         env:
           QA_PASSWORD: ${{ secrets.DIEGUITO2026_PASSWORD }}
         shell: python
