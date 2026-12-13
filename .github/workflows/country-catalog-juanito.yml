@@ -1,0 +1,125 @@
+name: Verify public country folders on the customer DNS
+on:
+  push:
+    branches: [diagnostics/country-catalog-juanito-20261213]
+    paths: [.github/workflows/country-catalog-juanito.yml]
+permissions: {}
+jobs:
+  catalog:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 7
+    steps:
+      - name: Compare the four countries using the existing QA account
+        env:
+          QA_PASSWORD: ${{ secrets.DIEGUITO2026_PASSWORD }}
+        shell: python
+        run: |
+          import collections
+          import hashlib
+          import http.client
+          import json
+          import os
+          import re
+          import sys
+          import time
+          import unicodedata
+          import urllib.parse
+          
+          HOST = "api.snaptvnow.com"
+          USERNAME = "dieguito2026"
+          STAGE = "baseline"
+          BASELINE = {}
+          COUNTRIES = ("COLOMBIA", "CHILE", "ECUADOR", "MEXICO")
+          GENRES = ("REALITY LIVE", "DEPORTES", "CINE Y SERIES", "DOCUMENTALES", "INFANTILES", "NOVELAS")
+          
+          def api(action=None, folder=None):
+              fields = {"username": USERNAME, "password": os.environ["QA_PASSWORD"]}
+              if not fields["password"]:
+                  raise RuntimeError("missing QA login")
+              if action:
+                  fields["action"] = action
+              if folder is not None:
+                  fields["category_id"] = str(folder)
+              for attempt in range(3):
+                  con = http.client.HTTPSConnection(HOST, timeout=32)
+                  try:
+                      con.request("POST", "/player_api.php", body=urllib.parse.urlencode(fields),
+                          headers={"Content-Type":"application/x-www-form-urlencoded","Accept":"application/json","Accept-Encoding":"identity","User-Agent":"SNAPTVNOW-Catalog-Verification/1.0"})
+                      response = con.getresponse()
+                      if response.status != 200:
+                          raise RuntimeError("catalog HTTP " + str(response.status))
+                      payload = response.read(32000001)
+                      if len(payload) > 32000000:
+                          raise RuntimeError("invalid catalog length")
+                      return json.loads(payload)
+                  except (OSError, http.client.HTTPException, ValueError, RuntimeError):
+                      if attempt == 2:
+                          raise RuntimeError("catalog read failed: " + (action or "authentication")) from None
+                      time.sleep(2)
+                  finally:
+                      con.close()
+          
+          def normalize(s):
+              plain = "".join(c for c in unicodedata.normalize("NFD", str(s or "")) if not unicodedata.combining(c)).upper()
+              return " ".join(re.sub(r"[\W_]+", " ", plain).split())
+          
+          def info(rows):
+              if not isinstance(rows, list):
+                  raise RuntimeError("invalid stream list")
+              ids = sorted(str(r["stream_id"]) for r in rows)
+              # Credentials and media URLs are never logged or included in this digest.
+              return {"n":len(ids),"ids":hashlib.sha256(",".join(ids).encode()).hexdigest()}
+          
+          def belongs(row, ids):
+              aux = row.get("category_ids")
+              return str(row.get("category_id")) in ids or (isinstance(aux,list) and any(str(i) in ids for i in aux))
+          
+          def main():
+              auth = api().get("user_info") or {}
+              if str(auth.get("auth")) != "1" or str(auth.get("username","")).casefold() != USERNAME.casefold():
+                  raise RuntimeError("unexpected test identity")
+              cats = api("get_live_categories")
+              streams = api("get_live_streams")
+              if not isinstance(cats,list) or not isinstance(streams,list) or not streams:
+                  raise RuntimeError("empty or malformed catalog")
+              raw_names = [(normalize(row.get("category_name")),str(row["category_id"])) for row in cats]
+              cleaned = [(re.sub(r"\bCANALES\b", "", label).strip(),cid) for label,cid in raw_names]
+              summary = {"login":True,"total":info(streams),"countries":{},"names_with_canales":sum("CANALES" in n.split() for n,_ in raw_names),
+                         "genres":[g for g in GENRES if any(n==g for n,_ in raw_names)],"stage":STAGE}
+              failures = []
+              for country in COUNTRIES:
+                  alias = country + (" GEO BLOQUEO" if country=="CHILE" else " LOCAL")
+                  source = [(label,cid) for label,cid in cleaned if label in (country,alias)]
+                  keys = {cid for _,cid in source}
+                  group = info([r for r in streams if belongs(r,keys)])
+                  selected = []
+                  old = BASELINE.get("countries",{}).get(country,{})
+                  check_ids = list(dict.fromkeys([cid for _,cid in source] + old.get("folder_ids",[])))
+                  for cid in check_ids:
+                      part = info(api("get_live_streams",cid))
+                      selected.append([cid,part["n"],part["ids"]])
+                  summary["countries"][country] = {"folder_ids":[cid for _,cid in source],"bare_ids":[cid for label,cid in source if label==country],
+                                                  "folder_count":len(source),"streams":group,"filtered":selected}
+                  if not source or not group["n"]:
+                      failures.append(country+": empty")
+                  if STAGE == "published" and (len(source)!=1 or source[0][0]!=country or group!=old.get("streams") or
+                                              any(n!=group["n"] or digest!=group["ids"] for _,n,digest in selected)):
+                      failures.append(country+": membership or filtered response")
+              if STAGE == "published":
+                  if summary["names_with_canales"] or set(summary["genres"])!=set(GENRES):
+                      failures.append("folder names")
+                  for action in ["get_vod_categories","get_series_categories"]:
+                      rows=api(action)
+                      if not isinstance(rows,list) or any("CANALES" in normalize(r.get("category_name")).split() for r in rows):
+                          failures.append(action)
+              print("SNAP_COUNTRY_RESULT "+json.dumps(summary,sort_keys=True,separators=(",",":")),flush=True)
+              if failures:
+                  raise RuntimeError(" / ".join(failures))
+          try:
+              main()
+          except Exception as error:
+              if isinstance(error, RuntimeError):
+                  print("Catalog check: "+str(error))
+              else:
+                  print("Catalog check: "+type(error).__name__)
+              sys.exit(1)
