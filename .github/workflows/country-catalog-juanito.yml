@@ -28,7 +28,7 @@ jobs:
           HOST = "api.snaptvnow.com"
           USERNAME = "dieguito2026"
           STAGE = "published"
-          BASELINE = {"countries":{"CHILE":{"folder_ids":["27","28"],"streams":{"ids":"e1470dd74b7ded8a077a417725cd865716b761acd053b6f696d03810648d67c9","n":66}},"COLOMBIA":{"folder_ids":["25","26"],"streams":{"ids":"1fd4f0f7ad2434136b83f216b7c2d9ef427f097e5c02537bc088bcf799555d79","n":84}},"ECUADOR":{"folder_ids":["29","30"],"streams":{"ids":"8b2e213f8b9df9f5ee366cd126d2bb5a8bc46c7fcf67625f07583f6e3b8f1b18","n":45}},"MEXICO":{"folder_ids":["31","32"],"streams":{"ids":"53dde740d382045fe1dc9693f4e87f1217a7996933551481057fd2498834a8d6","n":44}}}}
+          BASELINE = {"countries":{"CHILE":{"folder_ids":["27","28"],"streams":{"ids":"e1470dd74b7ded8a077a417725cd865716b761acd053b6f696d03810648d67c9","n":66}},"COLOMBIA":{"folder_ids":["25","26"],"streams":{"ids":"1fd4f0f7ad2434136b83f216b7c2d9ef427f097e5c02537bc088bcf799555d79","n":84}},"ECUADOR":{"folder_ids":["29","30"],"streams":{"ids":"8b2e213f8b9df9f5ee366cd126d2bb5a8bc46c7fcf67625f07583f6e3b8f1b18","n":45}},"MEXICO":{"folder_ids":["31","32"],"streams":{"ids":"53dde740d382045fe1dc9693f4e87f1217a7996933551481057fd2498834a8d6","n":44}}},"total":{"ids":"a40f391654323978f43078b09e99b5da473893516dfd9e8a702caff89f618abe","n":2347},"repairs":{"ghost_episodes":20,"ghost_ids":"1a36d3c603af6fda6c69243fe869a50daf84c018c45c2a1bdc75103601f573af","ghost_seasons":5,"lqsa_season17":[{"4":"59239","5":"63084","6":"66233"}],"meridiano_ids":["59240"]}}
           COUNTRIES = ("COLOMBIA", "CHILE", "ECUADOR", "MEXICO")
           GENRES = ("REALITY LIVE", "DEPORTES", "CINE Y SERIES", "DOCUMENTALES", "INFANTILES", "NOVELAS")
           
@@ -110,7 +110,7 @@ jobs:
                        "ghost_ids":hashlib.sha256(json.dumps(ghost,sort_keys=True).encode()).hexdigest(),
                        "lqsa_season17":lqsa}
               summary["repairs"]=repairs
-              if not meridiano or not ghost or not lqsa:
+              if repairs != BASELINE["repairs"]:
                   failures.append("preserved catalog entries")
               if BASELINE.get("total") != summary["total"]:
                   failures.append("full channel identifier set")
