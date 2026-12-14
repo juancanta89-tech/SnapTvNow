@@ -58,36 +58,45 @@ jobs:
               return json.loads(data)
           
           def main():
-              if not PASSWORD:raise ValueError("qa_unconfigured")
+              if not PASSWORD: raise ValueError("qa_unconfigured")
+              account=api()["user_info"]
+              if str(account.get("auth"))!="1": raise ValueError("qa_auth")
+              roots=[r for r in api("get_series") if normalized(r.get("name",""))=="laqueseavecina" and str(r.get("series_id","")).isdigit()]
+              deadline=time.monotonic()+360
+              while True:
+                  for r in roots:
+                      detail=api("get_series_info",series_id=r["series_id"])
+                      season=detail.get("episodes",{}).get("17",[])
+                      matches=[ep for ep in season if int(ep.get("episode_num") or 0)==7 and str(ep.get("smn_profile",{}).get("episodeId",""))=="990017007"]
+                      if len(matches)==1: break
+                  else:
+                      if time.monotonic()>=deadline: raise ValueError("episode_missing")
+                      time.sleep(18)
+                      continue
+                  break
+              ep=matches[0]
+              numbers=[int(item.get("episode_num") or 0) for item in season]
+              if numbers.count(7)!=1 or not set(range(1,7)).issubset(numbers):raise ValueError("season_integrity")
+              emit(stage="catalog",season=17,title=ep["title"],numbers=numbers)
+              if not str(ep.get("id","")).isdigit() or ep.get("container_extension")!="mp4":raise ValueError("invalid_descriptor")
               user=api()["user_info"]
-              if str(user.get("auth"))!="1":raise ValueError("auth_failed")
-              rows=api("get_series")
-              roots=[x for x in rows if normalized(x.get("name","")).startswith("laqueseavecina") and str(x.get("series_id","")).isdigit()]
-              emit(stage="series",roots=len(roots))
-              matched=[]
-              for root in roots[:15]:
-                  data=api("get_series_info",series_id=root["series_id"])
-                  group=data.get("episodes",{}).get("17",[])
-                  nums=[int(ep.get("episode_num") or 0) for ep in group]
-                  emit(stage="season",root=int(root["series_id"]),numbers=nums)
-                  for ep in group:
-                      if int(ep.get("episode_num") or 0)==7 and str(ep.get("id","")).isdigit():
-                          title=str(ep.get("title",""))
-                          emit(stage="episode",title=title[:150],extension=ep.get("container_extension"))
-                          matched.append(ep)
-              if not matched:
-                  emit(stage="result",state="episode_missing");return True
               if int(user.get("active_cons",-1)) not in range(int(user.get("max_connections",0))):raise ValueError("qa_at_capacity")
-              for ep in matched:
-                  ext=ep.get("container_extension")
-                  if ext not in ("mp4","mkv","m3u8","ts"):continue
-                  path="/series/"+urllib.parse.quote(USER,safe="")+"/"+urllib.parse.quote(PASSWORD,safe="")+"/"+str(ep["id"])+"."+ext
-                  st,cr,_,ctype,data=fetch("GET",path,65536,{"Range":"bytes=0-65535"})
-                  media=data[4:8]==b"ftyp" or data[:4]==bytes.fromhex("1a45dfa3") or data.lstrip().startswith(b"#EXTM3U") or data[:1]==b"G" and data[188:189]==b"G"
-                  emit(stage="sample",http=st,bytes=len(data),media=media)
-                  if st in (200,206) and media:
-                      emit(stage="result",state="available");return True
-              emit(stage="result",state="unplayable");return False
+              play="/series/"+urllib.parse.quote(USER,safe="")+"/"+urllib.parse.quote(PASSWORD,safe="")+"/"+str(ep["id"])+".mp4"
+              total=1369226648
+              passed=0
+              for offset,expected in [[0,"45388e9ae74a9d18ea2aa277cc19dfde2aeed8c6db7bdecebb34d9356b053ec8"],[684613324,"50ae70badecf8e9ec9175ece2944e5cfdc458e19dffa8e1284b27dd72da7239c"],[1369161112,"d7e0a2210a2f9fbed3d23dc4b846f72d26047d37c500ef8e6a5d48b65416cf4a"]]:
+                  for attempt in (1,2):
+                      got=False
+                      begin=time.monotonic()
+                      try:
+                          st,cr,cl,ct,part=fetch("GET",play,65537,{"Range":f"bytes={offset}-{offset+65535}"})
+                          got=st==206 and cr==f"bytes {offset}-{offset+65535}/{total}" and len(part)==65536 and hashlib.sha256(part).hexdigest()==expected and (offset or part[4:8]==b"ftyp")
+                          emit(stage="range",offset=offset,http=st,length=len(part),matched=bool(got),attempt=attempt,elapsed=round(time.monotonic()-begin,2))
+                      except OSError as exc:emit(stage="range",offset=offset,issue=type(exc).__name__,attempt=attempt)
+                      if got: break
+                  passed+=int(bool(got))
+              emit(stage="result",passed=passed,expected=3)
+              return passed==3
           try:
               success=main()
           except Exception as exc:
