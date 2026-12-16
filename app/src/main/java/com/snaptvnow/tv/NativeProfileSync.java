@@ -27,7 +27,8 @@ final class NativeProfileSync {
   Metric(JSONObject payload){this.payload=payload;}
  }
  private final List<Metric> metrics=new ArrayList<>(); // Bounded memory only; never stored with the profile.
- private final List<Runnable> refreshCallbacks=new ArrayList<>();
+ interface RefreshResult { void finished(boolean success); }
+ private final List<RefreshResult> refreshCallbacks=new ArrayList<>();
  private boolean closed,scheduled,refreshRequested,metricScheduled;
  private long lastTime;
  NativeProfileSync(Context context,String account,Remote remote,Runnable changed){
@@ -50,6 +51,11 @@ final class NativeProfileSync {
  private static boolean valid(JSONObject p){
   String kind=p.optString("kind"),key=p.optString("key");long at=p.optLong("updatedAt",-1);
   if(!kind.matches("favorite|progress|preference")||!key.matches("[A-Za-z0-9_.:-]{1,180}")||at<0)return false;
+  if(kind.equals("preference")&&key.matches("lastLive|lastMovie|lastSeries")){
+   ProfileReference ref=ProfileReference.parse(p);
+   String type=key.equals("lastLive")?"live":key.equals("lastMovie")?"movie":"series";
+   return p.optBoolean("deleted")||ref!=null&&ref.type.equals(type)&&(type.equals("series")?!ref.episodeId.isEmpty():ref.episodeId.isEmpty());
+  }
   if(kind.equals("preference"))return key.matches("audio|subtitle")&&(p.optBoolean("deleted")||p.optString("value").matches("off|default|[a-z]{2,3}"));
   if(p.optBoolean("deleted"))return true;
   ProfileReference ref=ProfileReference.parse(p);if(ref==null||!ref.key().equals(key))return false;
@@ -85,6 +91,42 @@ final class NativeProfileSync {
    queue(p);refresh();
   }catch(Exception ignored){}
  }
+ // The login on this device must resolve the channel. Never copy a stream URL or credentials.
+ void watchedLive(Catalog.Item item){
+  if(item==null||item.profile==null||!item.profile.type.equals("live")||!item.profile.episodeId.isEmpty())return;
+  try{
+   queue(item.profile.json().put("kind","preference").put("key","lastLive").put("updatedAt",time()));
+   refresh();
+  }catch(Exception ignored){}
+ }
+ // A DNS-only player knows the last title, not a seek position. Never replace a real bookmark.
+ synchronized List<JSONObject> recentTitles(){
+  List<JSONObject> recent=new ArrayList<>();
+  for(String key:new String[]{"lastLive","lastMovie","lastSeries"}){
+   JSONObject row=records.get("preference:"+key);
+   if(row==null||row.optBoolean("deleted"))continue;
+   ProfileReference ref=ProfileReference.parse(row);
+   if(ref==null)continue;
+   JSONObject progress=record("progress",ref);
+   if(progress!=null&&(!progress.optBoolean("deleted")||progress.optLong("updatedAt")>=row.optLong("updatedAt")))continue;
+   recent.add(row);
+  }
+  java.util.Collections.sort(recent,(a,b)->Long.compare(b.optLong("updatedAt"),a.optLong("updatedAt")));
+  return recent;
+ }
+ List<Catalog.Item> resolveRecent(Iterable<Catalog.Item> allowed){
+  List<Catalog.Item> matches=new ArrayList<>();
+  for(JSONObject row:recentTitles()){
+   ProfileReference ref=ProfileReference.parse(row);
+   String prefix=ref.type.equals("series")?"episode":ref.type;
+   for(Catalog.Item item:allowed){
+    if(item.id.startsWith(prefix)&&item.profile!=null&&item.profile.key().equals(ref.key())&&item.profile.episodeId.equals(ref.episodeId)){
+     matches.add(item);break;
+    }
+   }
+  }
+  return matches;
+ }
  void preference(String key,String value){try{queue(new JSONObject().put("kind","preference").put("key",key).put("value",value).put("updatedAt",time()));refresh();}catch(Exception ignored){}}
  synchronized String preference(String key){JSONObject p=records.get("preference:"+key);return p!=null&&!p.optBoolean("deleted")?p.optString("value",null):null;}
  synchronized void queueMetric(JSONObject metric){queueMetric(metric,null,0,0);}
@@ -104,19 +146,22 @@ final class NativeProfileSync {
   try{releases.execute(()->{try{connection.call("playback_release",new JSONObject().put("quality_ticket",ticket));}catch(Exception ignored){/* Cancellation/lease expiry remains the fallback. */}});}catch(java.util.concurrent.RejectedExecutionException ignored){}
  }
  void refresh(){refresh(null);}
- synchronized void refresh(Runnable after){
+ void refresh(Runnable after){refreshWithResult(after==null?null:success->after.run());}
+ synchronized void refreshWithResult(RefreshResult after){
   if(closed)return;
   if(after!=null)refreshCallbacks.add(after);
   refreshRequested=true;scheduleMetric();if(scheduled)return;scheduled=true;
   executor.execute(()->{
    while(true){
-    final List<Runnable> callbacks;
+    final List<RefreshResult> callbacks;
     synchronized(this){
      if(closed){scheduled=false;return;}
      refreshRequested=false;callbacks=new ArrayList<>(refreshCallbacks);refreshCallbacks.clear();
     }
-    try{syncProfile();}catch(Exception ignored){/* Keep pending patches for the next requested/foreground retry. */}
-    for(Runnable callback:callbacks)callback.run();
+    boolean success=false;
+    try{syncProfile();success=true;}catch(Exception ignored){/* Keep pending patches for the next requested/foreground retry. */}
+    synchronized(this){if(closed){scheduled=false;return;}}
+    for(RefreshResult callback:callbacks)callback.finished(success);
     synchronized(this){if(closed||!refreshRequested){scheduled=false;return;}}
    }
   });
@@ -149,20 +194,21 @@ final class NativeProfileSync {
   boolean progressOnly=!batch.isEmpty();
   for(JSONObject p:batch)progressOnly&=p.optString("kind").equals("progress");
   if(!progressOnly){
-   JSONObject latest=connection.call("profile_get",new JSONObject());merge(latest.optJSONArray("records"));
+   JSONObject latest=connection.call("profile_get",new JSONObject());merge(latest.getJSONArray("records"));
    batch=pendingBatch();
   }
   synchronized(this){if(closed)return;}
   if(!batch.isEmpty()){
    JSONObject reply=connection.call("profile_patch",new JSONObject().put("patches",new JSONArray(batch)));
-   synchronized(this){if(closed)return;for(JSONObject p:batch){String id=identity(p);if(pending.get(id)==p)pending.remove(id);}merge(reply.optJSONArray("records"));persist();}
+   JSONArray rows=reply.getJSONArray("records");
+   synchronized(this){if(closed)return;for(JSONObject p:batch){String id=identity(p);if(pending.get(id)==p)pending.remove(id);}merge(rows);persist();}
   }
   synchronized(this){if(closed)return;}changed.run();
  }
  synchronized void stop(){
   if(closed)return;
   final Remote connection=remote;final List<JSONObject> progress=new ArrayList<>();
-  for(JSONObject p:pendingBatch())if(p.optString("kind").equals("progress"))progress.add(p);
+  for(JSONObject p:pendingBatch())if(p.optString("kind").equals("progress")||identity(p).equals("preference:lastLive"))progress.add(p);
   closed=true;remote=null;metrics.clear();refreshCallbacks.clear();
   // Keep the final checkpoint durable if the activity closes during its upload.
   // An old instance never acknowledges changes into a reopened instance's preferences.
