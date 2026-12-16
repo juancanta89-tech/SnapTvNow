@@ -33,7 +33,12 @@ android { namespace 'com.snaptvnow.tv'; compileSdk 36
  compileOptions { sourceCompatibility JavaVersion.VERSION_17; targetCompatibility JavaVersion.VERSION_17 }
  testOptions {
   unitTests.includeAndroidResources = true
-  unitTests.all { systemProperty "robolectric.dependency.repo.url", "https://repo.maven.apache.org/maven2" }
+  // CI runners share Maven Central rate limits. Only Robolectric's test SDK
+  // uses the Google-hosted Central mirror. App dependencies stay unchanged.
+  unitTests.all {
+   systemProperty "robolectric.dependency.repo.url", (System.getenv("GITHUB_ACTIONS") == "true" ?
+    "https://maven-central.storage-download.googleapis.com/maven2" : "https://repo.maven.apache.org/maven2")
+  }
  }
 }
 dependencies {

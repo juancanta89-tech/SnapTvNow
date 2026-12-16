@@ -62,6 +62,65 @@ public class NativeProfileSyncTest {
   sync.refresh(loaded::countDown);
   assertTrue(loaded.await(5,TimeUnit.SECONDS));
  }
+ @Test public void renderedChannelMovesBetweenDevicesOnlyWithMatchingAccountCatalog()throws Exception{
+  AtomicReference<JSONObject> saved=new AtomicReference<>();
+  NativeProfileSync.Remote sameAccount=(op,body)->{
+   if(op.equals("profile_patch"))saved.set(body.getJSONArray("patches").getJSONObject(0));
+   JSONArray rows=new JSONArray();if(saved.get()!=null)rows.put(saved.get());
+   return new JSONObject().put("records",rows);
+  };
+  NativeProfileSync first=new NativeProfileSync(context,"first-device",sameAccount,()->{});
+  NativeProfileSync next=new NativeProfileSync(context,"next-device",sameAccount,()->{});
+  NativeProfileSync other=new NativeProfileSync(context,"other-account",(op,b)->new JSONObject().put("records",new JSONArray()),()->{});
+  Catalog.Item source=new Catalog.Item("live89","Canal","TV en vivo","https://example.test/secret","").withProfile(new ProfileReference("live","73","ccf",""));
+  Catalog.Item target=new Catalog.Item("live1042","Canal","TV en vivo","https://example.test/current","").withProfile(source.profile);
+  Catalog.Item wrong=target.withProfile(new ProfileReference("live","73","other",""));
+  try{
+   first.watchedLive(source);refresh(first);refresh(next);
+   assertEquals("lastLive",saved.get().getString("key"));assertEquals("73",saved.get().getString("id"));
+   assertFalse(saved.get().toString().contains("secret"));assertFalse(saved.get().has("time"));
+   assertTrue(next.resolveRecent(Arrays.asList(wrong)).isEmpty());
+   assertEquals(Arrays.asList(target),next.resolveRecent(Arrays.asList(wrong,target)));
+   assertTrue(other.resolveRecent(Arrays.asList(target)).isEmpty());
+   next.merge(new JSONArray().put(new JSONObject().put("kind","preference").put("key","lastLive")
+       .put("updatedAt",saved.get().getLong("updatedAt")+1).put("deleted",true)));
+   assertTrue(next.resolveRecent(Arrays.asList(target)).isEmpty());
+  }finally{first.stop();next.stop();other.stop();}
+ }
+ @Test public void titleOnlyRecordRequiresExactEpisodeAndCannotReplaceProgress()throws Exception{
+  NativeProfileSync sync=new NativeProfileSync(context,"alice",(op,b)->new JSONObject().put("records",new JSONArray()),()->{});
+  Catalog.Item episode=new Catalog.Item("episode7","Episodio","Series","","").withProfile(new ProfileReference("series","2","ccf","7"));
+  Catalog.Item other=episode.withProfile(new ProfileReference("series","2","ccf","8"));
+  try{
+   JSONObject row=episode.profile.json().put("kind","preference").put("key","lastSeries").put("updatedAt",now);
+   sync.merge(new JSONArray().put(row));
+   assertEquals(Arrays.asList(episode),sync.resolveRecent(Arrays.asList(other,episode)));
+   assertNull(sync.record("progress",episode.profile));
+   sync.merge(new JSONArray().put(episode.profile.json().put("kind","progress").put("key",episode.profile.key())
+       .put("updatedAt",now-1).put("time",80).put("duration",300)));
+   assertTrue(sync.resolveRecent(Arrays.asList(episode)).isEmpty());
+   sync.merge(new JSONArray().put(episode.profile.json().put("kind","progress").put("key",episode.profile.key())
+       .put("updatedAt",now+1).put("deleted",true)));
+   assertTrue(sync.resolveRecent(Arrays.asList(episode)).isEmpty());
+  }finally{sync.stop();}
+ }
+ @Test public void manualRefreshRejectsMissingRecordsAndRetriesWithoutLosingPendingChanges()throws Exception{
+  AtomicReference<JSONArray> saved=new AtomicReference<>();
+  NativeProfileSync sync=new NativeProfileSync(context,"alice",(op,b)->{
+   if(op.equals("profile_get"))return new JSONObject().put("records",new JSONArray());
+   JSONArray batch=b.getJSONArray("patches");
+   return saved.getAndSet(batch)==null?new JSONObject():new JSONObject().put("records",batch);
+  },()->{});
+  try{
+   sync.queue(favorite(now,false));
+   for(boolean expected:new boolean[]{false,true}){
+    CountDownLatch latch=new CountDownLatch(1);AtomicReference<Boolean> result=new AtomicReference<>();
+    sync.refreshWithResult(success->{result.set(success);latch.countDown();});
+    assertTrue(latch.await(5,TimeUnit.SECONDS));assertEquals(Boolean.valueOf(expected),result.get());
+    assertEquals("movie:ccf:123",saved.get().getJSONObject(0).getString("key"));
+   }
+  }finally{sync.stop();}
+ }
  @Test public void aPausedTvSharesMinuteTwentyAndCannotOverwriteTheOtherTv()throws Exception{
   AtomicReference<JSONObject> saved=new AtomicReference<>();
   NativeProfileSync.Remote sameAccount=(op,body)->{

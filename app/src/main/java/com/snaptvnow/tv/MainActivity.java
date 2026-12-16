@@ -147,20 +147,23 @@ public class MainActivity extends Activity {
   private int profileGeneration,loginRequest,profileOpenGeneration;
   private Runnable profileTick;
   private boolean profileHydrating,openingProfileTitle,profileViewDirty;
-  private final java.util.Set<String> hydratedProfiles=new java.util.HashSet<>();
-  private void bindProfile(){
-    closeProfile();if(historyRecoveryClient!=client){historyRecovery=null;historyRecoveryAttempted=false;historyRestoring=false;}favoriteAccount=client!=null?AccountFavorites.scope(client.server(),client.username()):"demo";favorites.clear();favorites.addAll(accountFavorites.load(favoriteAccount));hydratedProfiles.clear();
+  private Runnable afterHydration;
+  private List<Catalog.Item> displayedRecent=new ArrayList<>();
+  private final Map<String,Long> retryProfileAfter=new LinkedHashMap<>();
+  private void bindProfile(){bindProfile(false);}
+  private void bindProfile(boolean waitForCatalog){
+    closeProfile();if(historyRecoveryClient!=client){historyRecovery=null;historyRecoveryAttempted=false;historyRestoring=false;}favoriteAccount=client!=null?AccountFavorites.scope(client.server(),client.username()):"demo";favorites.clear();favorites.addAll(accountFavorites.load(favoriteAccount));refreshing=waitForCatalog;
     final int generation=profileGeneration;
     nativeProfile=client==null?null:NativeProfileSync.connect(this,client,client.server(),()->runOnUiThread(()->{
       if(generation!=profileGeneration||nativeProfile==null||isFinishing()||isDestroyed())return;
       profileViewDirty|=applyProfiles();
-      if(profilePage()&&foreground){
+      if(profilePage()&&foreground&&!refreshing){
         if(profileViewDirty&&!openingProfileTitle)render();
         else hydrateProfiles();
       }
     }));
     if(nativeProfile!=null){
-      nativeProfile.refresh();
+      if(!waitForCatalog)nativeProfile.refresh();
       profileTick=new Runnable(){int ticks;public void run(){
         if(generation!=profileGeneration||nativeProfile==null)return;
         if(foreground){
@@ -172,7 +175,7 @@ public class MainActivity extends Activity {
       controlHandler.postDelayed(profileTick,15000);
     }
   }
-  private void closeProfile(){exclusiveItems.clear();exclusiveLoaded=exclusiveLoading=false;exclusiveQuery=exclusiveError="";loginRequest++;profileGeneration++;cancelProfileOpen();profileHydrating=false;if(profileTick!=null)controlHandler.removeCallbacks(profileTick);profileTick=null;if(nativeProfile!=null)nativeProfile.stop();nativeProfile=null;}
+  private void closeProfile(){exclusiveItems.clear();exclusiveLoaded=exclusiveLoading=false;exclusiveQuery=exclusiveError="";loginRequest++;profileGeneration++;cancelProfileOpen();profileHydrating=refreshing=false;displayedRecent.clear();retryProfileAfter.clear();afterHydration=null;if(profileTick!=null)controlHandler.removeCallbacks(profileTick);profileTick=null;if(nativeProfile!=null)nativeProfile.stop();nativeProfile=null;}
   private boolean profilePage(){return !playing&&(section.equals("Inicio")||section.equals("Continuar viendo")||section.equals("Mi lista"));}
   private void cancelProfileOpen(){profileOpenGeneration++;openingProfileTitle=false;}
   private void withFreshProgress(Runnable open){
@@ -192,7 +195,7 @@ public class MainActivity extends Activity {
     for(Catalog.Item item:seen.values())changed|=applyProfile(item);
     if(changed)accountFavorites.save(favoriteAccount,favorites);
     if(video!=null)PlayerTrackPreferences.apply(video,nativeProfile);
-    return changed;
+    return changed||!section.equals("Mi lista")&&!displayedRecent.equals(nativeProfile.resolveRecent(seen.values()));
   }
   private boolean applyProgress(Catalog.Item item){
     return nativeProfile!=null&&playbackHistory.applyRemote(playbackAccount(),item,nativeProfile.record("progress",item.profile));
@@ -208,47 +211,109 @@ public class MainActivity extends Activity {
     }
     return changed;
   }
+  private void updateProfile(boolean catalog,boolean list){
+    if(!catalog&&refreshing)return;
+    if(nativeProfile==null){finishUpdate(catalog,list,true);return;}
+    refreshing=true;
+    if(!catalog&&profilePage()&&foreground&&!openingProfileTitle)render();
+    final NativeProfileSync sync=nativeProfile;
+    sync.refreshWithResult(success->runOnUiThread(()->{
+      if(nativeProfile!=sync||isFinishing()||isDestroyed())return;
+      if(!success){finishUpdate(catalog,list,false);return;}
+      // Resolve the fresh account snapshot only after the network merge has finished.
+      hydrateProfiles(list,complete->finishUpdate(catalog,list,complete));
+    }));
+  }
+  private void finishUpdate(boolean catalog,boolean list,boolean complete){
+    refreshing=false;
+    if(profilePage()&&foreground&&!openingProfileTitle)render();else profileViewDirty=true;
+    if(catalog)loadAdvertisement();
+    if(catalog&&complete&&refreshButton!=null&&section.equals("Inicio")){
+      TextView finished=refreshButton;
+      finished.setText("100% actualizado");
+      controlHandler.postDelayed(()->{if(refreshButton==finished&&!refreshing)finished.setText("Actualizar contenido");},2200);
+    }
+    String message=list?"Mi lista actualizada":"Progreso actualizado";
+    if(catalog)message=nativeProfile==null?"Contenido actualizado":"Contenido y progreso actualizados";
+    if(!complete)message=(catalog?"Contenido actualizado. ":"")+(list?"Mi lista sigue pendiente.":"Progreso pendiente de sincronizar.")+" Pulsa Actualizar para reintentar.";
+    if(foreground&&!playing)Toast.makeText(this,message,complete?Toast.LENGTH_SHORT:Toast.LENGTH_LONG).show();
+  }
   private void hydrateProfiles(){
-    if(nativeProfile==null||profileHydrating||client==null)return;
+    if(!refreshing)hydrateProfiles(section.equals("Mi lista"),null);
+  }
+  private void hydrateProfiles(boolean list,NativeProfileSync.RefreshResult after){
+    if(nativeProfile==null||client==null)return;
+    if(profileHydrating){
+      // Another device may have sent a newer snapshot while this catalog was loading.
+      if(after!=null)afterHydration=()->hydrateProfiles(list,after);
+      else if(afterHydration==null)afterHydration=this::hydrateProfiles;
+      return;
+    }
     final NativeProfileSync sync=nativeProfile;final XtreamClient session=client;final int generation=profileGeneration;
     final java.util.Map<String,org.json.JSONObject> wanted=new java.util.LinkedHashMap<>();
-    java.util.Set<String> known=new java.util.HashSet<>(hydratedProfiles);
+    java.util.Set<String> known=new java.util.HashSet<>();
     for(Catalog.Item item:seen.values())if(item.profile!=null)known.add(item.profile.key()+":"+item.profile.episodeId);
     List<org.json.JSONObject> rows=sync.snapshot();
     java.util.Collections.sort(rows,(a,b)->Long.compare(b.optLong("updatedAt"),a.optLong("updatedAt")));
     int movies=0,series=0;
     for(org.json.JSONObject row:rows){
       String kind=row.optString("kind"),type=row.optString("type"),key=row.optString("key");
-      if(kind.equals("progress")&&!section.equals("Mi lista")){
+      if(kind.equals("progress")&&!list){
         if(row.optBoolean("deleted")&&(!row.optBoolean("completed")||!type.equals("series")))continue;
         if(type.equals("movie")&&++movies>8||type.equals("series")&&++series>8)continue;
         if(!known.contains(key+":"+row.optString("episodeId")))wanted.put(key,row);
-      }else if(kind.equals("favorite")&&section.equals("Mi lista")&&!row.optBoolean("deleted")&&!known.contains(key+":")){
+      }else if(kind.equals("favorite")&&list&&!row.optBoolean("deleted")&&!known.contains(key+":")){
         wanted.put(key,row);
       }
     }
-    if(wanted.isEmpty())return;profileHydrating=true;
-    new Thread(()->{List<Catalog.Item> found=new ArrayList<>();boolean success=true;try{
+    if(!list)for(org.json.JSONObject row:sync.recentTitles()){
+      ProfileReference ref=ProfileReference.parse(row);
+      if(!known.contains(ref.key()+":"+ref.episodeId)&&!wanted.containsKey(ref.key()))wanted.put(ref.key(),row);
+    }
+    // Avoid downloading an entire section every 30 s for a title that has left the catalog.
+    long now=android.os.SystemClock.elapsedRealtime();
+    for(String key:new ArrayList<>(retryProfileAfter.keySet())){
+      if(!wanted.containsKey(key)||now>=retryProfileAfter.get(key)||after!=null)retryProfileAfter.remove(key);
+      else wanted.remove(key);
+    }
+    if(wanted.isEmpty()){if(after!=null)after.finished(true);return;}
+    profileHydrating=true;
+    new Thread(()->{
+      List<Catalog.Item> found=new ArrayList<>();
+      java.util.Set<String> missing=new java.util.HashSet<>(wanted.keySet());
       for(CatalogSearch.Scope scope:new CatalogSearch.Scope[]{CatalogSearch.Scope.MOVIES,CatalogSearch.Scope.SERIES,CatalogSearch.Scope.CHANNELS}){
-        boolean needed=false;String type=scope==CatalogSearch.Scope.MOVIES?"movie":scope==CatalogSearch.Scope.SERIES?"series":"live";for(org.json.JSONObject row:wanted.values())if(row.optString("type").equals(type))needed=true;if(!needed)continue;
-        for(Catalog.Item item:session.loadAll(scope))if(item.profile!=null&&wanted.containsKey(item.profile.key())){
-          found.add(item);org.json.JSONObject row=wanted.get(item.profile.key());
-          if(type.equals("series")&&!row.optString("episodeId").isEmpty()){
-            for(Catalog.Item episode:session.episodes(item))if(episode.profile!=null&&episode.profile.episodeId.equals(row.optString("episodeId")))found.add(episode);
+        boolean needed=false;String type=scope==CatalogSearch.Scope.MOVIES?"movie":scope==CatalogSearch.Scope.SERIES?"series":"live";
+        for(org.json.JSONObject row:wanted.values())if(row.optString("type").equals(type))needed=true;
+        if(!needed)continue;
+        try{
+          for(Catalog.Item item:session.loadAll(scope)){
+            if(item.profile==null||!missing.contains(item.profile.key()))continue;
+            String key=item.profile.key(),episodeId=wanted.get(key).optString("episodeId");
+            found.add(item);
+            if(!type.equals("series")||episodeId.isEmpty()){missing.remove(key);continue;}
+            try{
+              for(Catalog.Item episode:session.episodes(item)){
+                if(episode.profile!=null&&episode.profile.key().equals(key)&&episode.profile.episodeId.equals(episodeId)){
+                  found.add(episode);missing.remove(key);break;
+                }
+              }
+            }catch(Exception ignored){/* A missing episode must not block other titles. */}
           }
-        }
+        }catch(Exception ignored){/* Retry this section on the next refresh. */}
       }
-    }catch(Exception ignored){success=false;}final boolean complete=success;
-    runOnUiThread(()->{
-      if(generation!=profileGeneration||client!=session||nativeProfile!=sync||isFinishing()||isDestroyed())return;
-      profileHydrating=false;
-      if(complete)for(org.json.JSONObject row:wanted.values())hydratedProfiles.add(row.optString("key")+":"+row.optString("episodeId"));
-      boolean changed=false;
-      for(Catalog.Item item:found){seen.put(item.id,item);changed|=applyProfile(item);}
-      accountFavorites.save(favoriteAccount,favorites);
-      profileViewDirty|=changed;
-      if(profileViewDirty&&profilePage()&&foreground&&!openingProfileTitle)render();
-    });
+      runOnUiThread(()->{
+        if(generation!=profileGeneration||client!=session||nativeProfile!=sync||isFinishing()||isDestroyed())return;
+        boolean changed=false;
+        for(Catalog.Item item:found){seen.put(item.id,item);changed|=applyProfile(item);}
+        for(String key:missing)retryProfileAfter.put(key,android.os.SystemClock.elapsedRealtime()+120000L);
+        accountFavorites.save(favoriteAccount,favorites);
+        profileViewDirty|=changed||!section.equals("Mi lista")&&!displayedRecent.equals(sync.resolveRecent(seen.values()));
+        // Only items actually resolved by this login enter seen. Missing entries remain retryable.
+        if(after!=null)after.finished(missing.isEmpty());
+        else if(!refreshing&&profileViewDirty&&profilePage()&&foreground&&!openingProfileTitle)render();
+        profileHydrating=false;
+        Runnable next=afterHydration;afterHydration=null;if(next!=null)next.run();
+      });
     }).start();
   }
   private boolean television(){return (getResources().getConfiguration().uiMode&Configuration.UI_MODE_TYPE_MASK)==Configuration.UI_MODE_TYPE_TELEVISION||getPackageManager().hasSystemFeature(android.content.pm.PackageManager.FEATURE_LEANBACK);}
@@ -540,9 +605,9 @@ public class MainActivity extends Activity {
         if(client!=session||generation!=profileGeneration||isFinishing()||isDestroyed())return;
         try{SessionStore.save(this,connected);}catch(Exception e){refreshing=false;if(refreshButton!=null)refreshButton.setText("Actualizar contenido");Toast.makeText(this,"No se pudo guardar la sesión actualizada.",Toast.LENGTH_LONG).show();return;}
         boolean moved=!java.util.Objects.equals(session.server(),connected.server());
-        AppConfig.rememberWorking(this,connected.server());XtreamClient.SERVER=connected.server();client=connected;bindProfile();prepareHistoryRecovery(session,connected);
+        AppConfig.rememberWorking(this,connected.server());XtreamClient.SERVER=connected.server();client=connected;bindProfile(true);prepareHistoryRecovery(session,connected);
         searchIndex=null;searchClient=null;
-        if(moved){items=new ArrayList<>();seen.clear();recentlyPlayed.clear();activeGroup=null;activeGroupSection="";loadedSection="";render();}
+        if(moved){items=new ArrayList<>();seen.clear();recentlyPlayed.clear();activeGroup=null;activeGroupSection="";loadedSection="";if(!playing)render();}
         // Persist the validated destination before loading its catalog. A slow
         // category must never put this account back on its deleted CCF line.
         refreshConnectedContent(connected,profileGeneration,group,category,moved);
@@ -557,11 +622,11 @@ public class MainActivity extends Activity {
       List<Catalog.Item> updated=matched!=null?connected.loadCategory(category,matched.id,matched.name):new ArrayList<>();final XtreamClient.Group newGroup=matched;
       runOnUiThread(()->{if(client!=connected||generation!=profileGeneration||isFinishing()||isDestroyed())return;
         items=updated;seen.clear();recentlyPlayed.clear();for(Catalog.Item item:updated)seen.put(item.id,item);
-        activeGroup=newGroup;activeGroupSection=newGroup==null?"":category;loadedSection=newGroup==null?"":category;refreshing=false;render();loadAdvertisement();
-        if(refreshButton!=null){refreshButton.setText("100% actualizado");TextView finished=refreshButton;controlHandler.postDelayed(()->{if(refreshButton==finished)finished.setText("Actualizar contenido");},2200);}
+        activeGroup=newGroup;activeGroupSection=newGroup==null?"":category;loadedSection=newGroup==null?"":category;
+        updateProfile(true,false);
       });
     }catch(Exception error){runOnUiThread(()->{if(client!=connected||generation!=profileGeneration||isFinishing()||isDestroyed())return;
-      refreshing=false;render();loadAdvertisement();new AlertDialog.Builder(this).setTitle("Contenido pendiente").setMessage(moved?"Tu conexión se actualizó. No se pudo cargar el contenido; pulsa Actualizar contenido para reintentar.":"No se pudo cargar el contenido. Tu sesión se conserva; pulsa Actualizar contenido para reintentar.").setPositiveButton("Aceptar",null).show();
+      refreshing=false;if(nativeProfile!=null)nativeProfile.refresh();if(!playing)render();loadAdvertisement();new AlertDialog.Builder(this).setTitle("Contenido pendiente").setMessage(moved?"Tu conexión se actualizó. No se pudo cargar el contenido; pulsa Actualizar contenido para reintentar.":"No se pudo cargar el contenido. Tu sesión se conserva; pulsa Actualizar contenido para reintentar.").setPositiveButton("Aceptar",null).show();
     });}}).start();
   }
   private void hero(String headline,String sub,Runnable target){
@@ -653,7 +718,7 @@ public class MainActivity extends Activity {
     if(preview||!television())title("Continuar viendo");
     if(!preview){
       if(historyRecovery!=null){TextView recover=action(historyRestoring?"Recuperando progreso…":"Recuperar historial guardado",this::recoverLocalHistory);recover.setEnabled(!historyRestoring);body.addView(recover);gap(body,10);}
-      if(nativeProfile!=null){body.addView(action("Actualizar progreso",()->{hydratedProfiles.clear();nativeProfile.refresh();hydrateProfiles();}));gap(body,10);}
+      if(nativeProfile!=null){body.addView(action(refreshing?"Actualizando…":"Actualizar progreso",()->updateProfile(false,false)));gap(body,10);}
       List<PlaybackHistory.Entry> all=playbackHistory.recent(playbackAccount());int movies=0;for(PlaybackHistory.Entry entry:all)if(entry.item.id.startsWith("movie"))movies++;
       LinearLayout filters=new LinearLayout(this);body.addView(filters);String[] names={"Todo · "+all.size(),"Películas · "+movies,"Series · "+(all.size()-movies)};PlaybackHistory.Kind[] kinds=PlaybackHistory.Kind.values();
       for(int index=0;index<kinds.length;index++){
@@ -663,9 +728,19 @@ public class MainActivity extends Activity {
         LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(0,d(44),1);p.setMargins(0,0,d(4),0);filters.addView(tab,p);
       }gap(body,10);
     }
+    displayedRecent=nativeProfile==null?new ArrayList<>():nativeProfile.resolveRecent(seen.values());
+    boolean hasRecent=false;
+    for(Catalog.Item recent:displayedRecent){
+      boolean movie=recent.id.startsWith("movie"),chapter=recent.id.startsWith("episode");
+      if(!preview&&continueKind!=PlaybackHistory.Kind.ALL&&!(movie&&continueKind==PlaybackHistory.Kind.MOVIES||chapter&&continueKind==PlaybackHistory.Kind.SERIES))continue;
+      hasRecent=true;
+      String label=movie?"Última película":chapter?"Último capítulo · "+recent.seriesTitle:"Último canal";
+      body.addView(action(label+" · "+recent.title,()->openItem(recent)),new LinearLayout.LayoutParams(-1,d(48)));
+      gap(body,10);
+    }
     List<PlaybackHistory.Entry> entries=playbackHistory.recent(playbackAccount(),preview?PlaybackHistory.Kind.ALL:continueKind);
     if(!preview){String capacity=continueKind==PlaybackHistory.Kind.ALL?entries.size()+" de 16 títulos":entries.size()+" de 8 "+(continueKind==PlaybackHistory.Kind.MOVIES?"películas":"series");body.addView(text(capacity,12,MUTED,false));gap(body,8);}
-    if(entries.isEmpty())body.addView(text(nativeProfile==null?"Aquí aparecerán los títulos que dejes pendientes en este dispositivo.":"Aquí aparecerán los títulos que dejes pendientes con esta cuenta.",14,MUTED,false));
+    if(entries.isEmpty()&&!hasRecent)body.addView(text(nativeProfile==null?"Aquí aparecerán los títulos que dejes pendientes en este dispositivo.":"Aquí aparecerán los títulos que dejes pendientes con esta cuenta.",14,MUTED,false));
     appendContinueEntries(preview?entries.subList(0,Math.min(4,entries.size())):entries,!preview&&television());
     if(preview){body.addView(action("Ver todo · Continuar viendo",()->{continueKind=PlaybackHistory.Kind.ALL;section="Continuar viendo";render();}),new LinearLayout.LayoutParams(-1,d(44)));}
     else{gap(body,8);String note=continueKind==PlaybackHistory.Kind.ALL?"Máximo 8 películas y 8 series. Sale el título menos reciente del mismo tipo.":continueKind==PlaybackHistory.Kind.MOVIES?"Al agregar la 9.ª película, sale la menos reciente.":"Al agregar la 9.ª serie, sale la menos reciente.";body.addView(text(note,12,MUTED,false));}
@@ -730,7 +805,7 @@ public class MainActivity extends Activity {
     if(!items.isEmpty()){gap(body,20);title("Explorar contenido");catalogRow(items.subList(0,Math.min(20,items.size())));}
   }
   private void favoritesPage(){
-    hydrateProfiles();title("Mi lista");if(nativeProfile!=null){body.addView(action("Actualizar Mi lista",()->{hydratedProfiles.clear();nativeProfile.refresh();hydrateProfiles();}));gap(body,10);}List<Catalog.Item> matches=new ArrayList<>();
+    hydrateProfiles();title("Mi lista");if(nativeProfile!=null){body.addView(action(refreshing?"Actualizando…":"Actualizar Mi lista",()->updateProfile(false,true)));gap(body,10);}List<Catalog.Item> matches=new ArrayList<>();
     for(Catalog.Item item:seen.values())if(!item.id.startsWith("episode")&&favorites.contains(favoriteId(item)))matches.add(item);
     if(client==null)for(Catalog.Item item:items)if(favorites.contains(favoriteId(item))&&!matches.contains(item))matches.add(item);
     if(matches.isEmpty()){body.addView(text("Mantén pulsada una portada para añadirla a Mi lista. Los favoritos sincronizados se cargan al abrir esta pantalla.",15,MUTED,false));return;}
@@ -1207,7 +1282,10 @@ public class MainActivity extends Activity {
     final LivePlaybackRecovery recovery=liveRecovery;
     liveFrameListener=(presentationTimeUs,releaseTimeNs,format,mediaFormat)->recovery.videoFrame();activePlayer.setVideoFrameMetadataListener(liveFrameListener);
     liveTrackListener=new Player.Listener(){private boolean rendered,buffering;
-      @Override public void onRenderedFirstFrame(){rendered=true;}
+      @Override public void onRenderedFirstFrame(){
+        if(!rendered&&video==activePlayer&&currentItem==item&&nativeProfile!=null)nativeProfile.watchedLive(item);
+        rendered=true;
+      }
       @Override public void onPlaybackStateChanged(int state){
         if(video!=activePlayer||currentItem!=item||adaptiveLiveBuffer==null)return;
         long now=android.os.SystemClock.elapsedRealtime();
