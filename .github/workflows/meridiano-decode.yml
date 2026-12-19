@@ -60,7 +60,6 @@ jobs:
            emit(stage="catalog",matches=len(found))
            if len(found)!=1: raise ValueError("channel_absent_or_ambiguous")
            check_slot("preflight")
-           emit(stage="capacity_only");raise SystemExit(0)
            x=found[-1];sid=str(x.get("stream_id",""))
            if not re.fullmatch(r"[0-9]{1,16}",sid):raise ValueError("channel_id")
            path="/live/"+USER+"/"+urllib.parse.quote(PASS,safe="")+"/"+sid+".ts"
