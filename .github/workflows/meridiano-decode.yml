@@ -3,6 +3,9 @@ on:
   push:
     branches: [diagnostics/meridiano-start-20261211]
     paths: [.github/workflows/meridiano-decode.yml]
+concurrency:
+  group: meridiano-qa-single-stream
+  cancel-in-progress: false
 permissions: {}
 jobs:
   check:
@@ -24,7 +27,7 @@ jobs:
           HOST="api.snaptvnow.com"
           USER="dieguito2026"
           PASS=os.environ.get("QA_PASSWORD","")
-          UA="SNAPTVNOW-Operations-Channel-Check/1.0"
+          UA="SNAPTVNOW-Operations-Channel-Check/1.1 "+os.getenv("GITHUB_RUN_ID","local")+"-"+os.getenv("GITHUB_RUN_ATTEMPT","0")
           def emit(**x): print(json.dumps(x),flush=True)
           def request(path,fields=None,timeout=25):
            c=http.client.HTTPSConnection(HOST,timeout=timeout)
@@ -40,29 +43,38 @@ jobs:
             if len(b)>32000000: raise ValueError("catalog_size")
             return json.loads(b)
            finally:c.close()
+          def check_slot(stage):
+           ui=api().get("user_info",{})
+           if str(ui.get("auth"))!="1" or ui.get("status")!="Active" or ui.get("username")!=USER:raise ValueError("qa_unavailable")
+           used,limit=str(ui.get("active_cons")),str(ui.get("max_connections"))
+           if limit!="3" or used not in ("0","1","2","3"): raise ValueError("qa_capacity_unknown")
+           emit(stage=stage,active=int(used),limit=3)
+           if int(used)>1: raise ValueError("qa_guard")
           try:
            if not PASS: raise ValueError("qa_unconfigured")
-           auth=api();ui=auth.get("user_info",{})
-           emit(stage="account",auth=ui.get("auth"),active=ui.get("active_cons"),limit=ui.get("max_connections"))
+           check_slot("account")
+
            rows=api("get_live_streams")
            if not isinstance(rows,list):raise ValueError("catalog_invalid")
-           found=[x for x in rows if isinstance(x,dict) and "meridiano" in str(x.get("name","")).lower()]
-           emit(stage="catalog",total=len(rows),matches=[{"id":str(x.get("stream_id",""))[:16],"number":x.get("num"),"profile":{k:v for k,v in (x.get("smn_profile") or {}).items() if k in ("type","server","id") and re.fullmatch(r"[A-Za-z0-9_.-]{1,70}",str(v))},"format":str(x.get("container_extension",""))[:8]} for x in found])
-           if not found: raise ValueError("channel_absent")
-           if int(ui.get("active_cons",-1))!=0: raise ValueError("qa_in_use")
+           found=[x for x in rows if isinstance(x,dict) and str(x.get("stream_id",""))=="59240" and str(x.get("name","")).strip().casefold()=="meridiano tv"]
+           emit(stage="catalog",matches=len(found))
+           if len(found)!=1: raise ValueError("channel_absent_or_ambiguous")
+           check_slot("preflight")
+           emit(stage="capacity_only");raise SystemExit(0)
            x=found[-1];sid=str(x.get("stream_id",""))
            if not re.fullmatch(r"[0-9]{1,16}",sid):raise ValueError("channel_id")
            path="/live/"+USER+"/"+urllib.parse.quote(PASS,safe="")+"/"+sid+".ts"
-           start=time.monotonic();c,r=request(path,timeout=30)
+           start=time.monotonic();c,r=request(path,timeout=45)
            try:
-            info={"stage":"play","id":sid,"http":r.status,"headers_s":round(time.monotonic()-start,1),"redirect":bool(r.getheader("location")),"content_type":str(r.getheader("content-type","")).split(";")[0][:60],"error":r.getheader("X-SMN-Error-Code")}
-            if not 200<=r.status<300:emit(**info)
+            info={"stage":"play","http":r.status,"headers_s":round(time.monotonic()-start,1)}
+            if r.status!=200:emit(**info)
             else:
-             b=bytearray();end=time.monotonic()+35
-             while time.monotonic()<end and len(b)<22000000:
+             b=bytearray();end=time.monotonic()+18
+             while time.monotonic()<end and len(b)<12000000:
               z=r.read1(65536)
               if not z:break
               b.extend(z)
+             r.close();c.close()
              info.update(bytes=len(b),seconds=round(time.monotonic()-start,1),ts=any(b[k:k+1]==b"G" and b[k+188:k+189]==b"G" and b[k+376:k+377]==b"G" for k in range(min(188,len(b)))))
              if info["ts"]:
               p=subprocess.run(["ffprobe","-v","fatal","-protocol_whitelist","pipe","-f","mpegts","-i","pipe:0","-show_entries","stream=codec_name,codec_type,width,height","-of","json"],input=b,capture_output=True,timeout=25)
@@ -77,8 +89,12 @@ jobs:
               info["different_video_frames"]=len(set(hashes))
               audio=subprocess.run(["ffmpeg","-hide_banner","-loglevel","error","-protocol_whitelist","pipe","-f","mpegts","-i","pipe:0","-map","0:a:0","-vn","-t","3","-f","s16le","pipe:1"],input=b,capture_output=True,timeout=25)
               info["decoded_audio_bytes"]=len(audio.stdout)
-              info["audio_decode_ok"]=audio.returncode==0 and len(audio.stdout)>0
+              import array
+              pcm=array.array("h",audio.stdout)
+              info["audio_decode_ok"]=audio.returncode==0 and len(pcm)>=16000 and max(pcm)-min(pcm)>64
+              info["video_decode_ok"]=video.returncode==0 and len(hashes)>=4 and len(set(hashes))>1
              emit(**info)
            finally:c.close()
           except Exception as e:emit(stage="end",reason=type(e).__name__,code=str(e) if isinstance(e,ValueError) and re.fullmatch(r"[a-z_]{1,40}",str(e)) else "unavailable")
           
+
