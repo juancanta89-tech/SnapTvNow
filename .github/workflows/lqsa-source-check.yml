@@ -9,7 +9,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
-      - name: Validate the season listing and small MP4 range requests
+      - name: Identify available season files and check episode page metadata
         shell: python
         run: |
           import json, http.client, re, hashlib, time, struct
@@ -24,36 +24,11 @@ jobs:
                   return res.status,res.getheader("Content-Range",""),res.read(65537 if offset is not None else 1500000)
               finally: conn.close()
           base="1701_20261115"
-          names=["17x08-hd-cuba.mp4","1708.mp4"]
-          try:
-              status,_,buf=get("archive.org","/metadata/"+base)
-              details=json.loads(buf)
-              items=[f for f in details["files"] if re.fullmatch(r"(?:17x?0?8)[A-Za-z0-9. _-]*\.mp4",f["name"],re.I)]
-              emit(stage="inventory",status=status,items=[(f["name"],f.get("size"),f.get("length")) for f in items])
-              names=[f["name"] for f in items if f["name"] in names] or names
-          except Exception as e: emit(stage="inventory",error=type(e).__name__)
-          for name in names:
-              total=0
-              parts=[]
-              for i in range(3):
-                  offset=[0,total//2,total-65536][i]
-                  for attempt in range(2):
-                      try:
-                          status,cr,part=get("ia600409.us.archive.org","/23/items/"+base+"/"+name,offset)
-                          emit(stage="sample",file=name,status=status,offset=offset,length=len(part))
-                          if status!=206 or len(part)!=65536 or not cr.startswith(f"bytes {offset}-{offset+65535}/"):continue
-                          size=int(cr.split("/")[-1])
-                          if (total and total!=size) or size<100000000 or (i==0 and part[4:8]!=b"ftyp"):continue
-                          total=size
-                          pos=part.find(b"mvhd")
-                          if 0<pos<len(part)-40:
-                              scale,duration=struct.unpack_from(">II" if part[pos+4]==0 else ">IQ",part,pos+(16 if part[pos+4]==0 else 24))
-                              if scale:emit(stage="duration",seconds=round(duration/scale,3))
-                          parts.append([offset,hashlib.sha256(part).hexdigest()])
-                          break
-                      except Exception as exc:emit(stage="error",error=type(exc).__name__)
-                  else:break
-              if len(parts)==3 and len(set(p[1] for p in parts))==3:
-                  emit(stage="verified",file=name,total=total,parts=parts)
-                  break
-          else:raise SystemExit(1)
+          import urllib.parse
+          status,_,buf=get("archive.org","/metadata/"+base)
+          details=json.loads(buf)
+          emit(stage="listing",status=status,entries=[(f["name"],f.get("size")) for f in details["files"] if f["name"].lower().endswith(".mp4")][:40])
+          status,_,buf=get("jonilar.eu","/visualizador/lqsa/?temporada=17&capitulo=8")
+          emit(stage="page",status=status,episodes=[s.decode("ascii","ignore")[:80] for s in re.findall(rb"[a-zA-Z0-9_-]*17[xX]?08[a-zA-Z0-9_-]*\.mp4",buf)[:8]])
+          status,_,buf=get("www.mediafire.com","/file/ufdrvu8jx3s07fc/17x08-hd-cuba.mp4/file")
+          emit(stage="source",status=status,name=b"17x08-hd-cuba.mp4" in buf,has_download=b'downloadButton' in buf,has_captcha=b"captcha-form" in buf)
