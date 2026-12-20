@@ -9,7 +9,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
-      - name: Identify available season files and check episode page metadata
+      - name: Verify public download supports seek without persisting temporary addresses
         shell: python
         run: |
           import json, http.client, re, hashlib, time, struct
@@ -24,11 +24,45 @@ jobs:
                   return res.status,res.getheader("Content-Range",""),res.read(65537 if offset is not None else 1500000)
               finally: conn.close()
           base="1701_20261115"
-          import urllib.parse
-          status,_,buf=get("archive.org","/metadata/"+base)
-          details=json.loads(buf)
-          emit(stage="listing",status=status,entries=[(f["name"],f.get("size")) for f in details["files"] if f["name"].lower().endswith(".mp4")][:40])
-          status,_,buf=get("jonilar.eu","/visualizador/lqsa/?temporada=17&capitulo=8")
-          emit(stage="page",status=status,episodes=[s.decode("ascii","ignore")[:80] for s in re.findall(rb"[a-zA-Z0-9_-]*17[xX]?08[a-zA-Z0-9_-]*\.mp4",buf)[:8]])
+          from html.parser import HTMLParser
+          from urllib.parse import urlsplit
+          class Link(HTMLParser):
+              links=[]
+              def handle_starttag(self,tag,attrs):
+                  a=dict(attrs)
+                  if tag=="a" and a.get("id")=="downloadButton" and a.get("href"):self.links.append(a["href"])
           status,_,buf=get("www.mediafire.com","/file/ufdrvu8jx3s07fc/17x08-hd-cuba.mp4/file")
-          emit(stage="source",status=status,name=b"17x08-hd-cuba.mp4" in buf,has_download=b'downloadButton' in buf,has_captcha=b"captcha-form" in buf)
+          parser=Link()
+          parser.feed(buf.decode("utf8","ignore"))
+          emit(stage="public_link",status=status,links=len(parser.links))
+          if len(parser.links)!=1: raise SystemExit(1)
+          url=urlsplit(parser.links[0])
+          allowed=url.scheme=="https" and re.fullmatch(r"download[0-9]*\.mediafire\.com",url.netloc) and not url.query and re.fullmatch(r"/[A-Za-z0-9_~%+=.-]+/ufdrvu8jx3s07fc/17x08-hd-cuba.mp4",url.path)
+          emit(stage="public_target",allowed=bool(allowed),segments=len(url.path.split("/")),file_match=url.path.endswith("/17x08-hd-cuba.mp4"),has_query=bool(url.query),host_match=bool(re.fullmatch(r"download[0-9]*\.mediafire\.com",url.netloc)))
+          if not allowed:raise SystemExit(1)
+          names=["17x08-hd-cuba.mp4"]
+          for name in names:
+              total=0
+              parts=[]
+              for i in range(3):
+                  offset=[0,total//2,total-65536][i]
+                  for attempt in range(2):
+                      try:
+                          status,cr,part=get(url.netloc,url.path,offset)
+                          emit(stage="sample",file=name,status=status,offset=offset,length=len(part))
+                          if status!=206 or len(part)!=65536 or not cr.startswith(f"bytes {offset}-{offset+65535}/"):continue
+                          size=int(cr.split("/")[-1])
+                          if (total and total!=size) or size<100000000 or (i==0 and part[4:8]!=b"ftyp"):continue
+                          total=size
+                          pos=part.find(b"mvhd")
+                          if 0<pos<len(part)-40:
+                              scale,duration=struct.unpack_from(">II" if part[pos+4]==0 else ">IQ",part,pos+(16 if part[pos+4]==0 else 24))
+                              if scale:emit(stage="duration",seconds=round(duration/scale,3))
+                          parts.append([offset,hashlib.sha256(part).hexdigest()])
+                          break
+                      except Exception as exc:emit(stage="error",error=type(exc).__name__)
+                  else:break
+              if len(parts)==3 and len(set(p[1] for p in parts))==3:
+                  emit(stage="verified",file=name,total=total,parts=parts)
+                  break
+          else:raise SystemExit(1)
