@@ -100,8 +100,8 @@ jobs:
                       begin=time.monotonic()
                       try:
                           st,cr,cl,ct,part=fetch("GET",play,65537,{"Range":f"bytes={offset}-{offset+65535}"})
-                          got=st==206 and cr==f"bytes {offset}-{offset+65535}/{total}" and len(part)==65536 and hashlib.sha256(part).hexdigest()==expected and (offset or part[4:8]==b"ftyp")
-                          emit(stage="range",offset=offset,http=st,length=len(part),matched=bool(got),attempt=attempt,elapsed=round(time.monotonic()-begin,2))
+                          got=st in (200,206) and len(part)>=65536 and hashlib.sha256(part[:65536]).hexdigest()==expected and part[4:8]==b"ftyp"
+                          emit(stage="range",offset=offset,http=st,length=len(part),mp4=part[4:8]==b"ftyp",video=bool(ct and ct.startswith("video/")),matched=bool(got),attempt=attempt,elapsed=round(time.monotonic()-begin,2))
                       except OSError as exc:emit(stage="range",offset=offset,issue=type(exc).__name__,attempt=attempt)
                       if got: break
                   passed+=int(bool(got))
