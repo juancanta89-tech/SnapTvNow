@@ -23,5 +23,5 @@ jobs:
               data=r.read(2000001)
               if len(data)>2000000:raise SystemExit(1)
               names=[f["name"] for f in json.loads(data)["result"] if str(f.get("name","")).lower().endswith((".mp4",".mkv",".m4v",".webm",".mov"))]
-              emit(stage="season_files",count=len(names),files=[n for n in names if re.fullmatch(r"[\w .()\-]{1,125}",n)][:30])
+              emit(stage="season_files",count=len(names),candidates=[n for n in names if re.search(r"(?:0?8\b|210\b|benefactor|17x08|1708)",n,re.I) and re.fullmatch(r"[\w .()\-]{1,125}",n)][:100],last=names[-2:])
           finally:conn.close()
