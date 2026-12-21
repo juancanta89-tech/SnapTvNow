@@ -1,4 +1,4 @@
-name: Check LQSA episode 210 on SNAPTVNOW DNS
+name: Confirm previous season 17 catalog and one episode 7 sample after rollback
 on:
   push:
     branches: [diagnostics/lqsa-t17e8-20261220]
@@ -39,7 +39,7 @@ jobs:
               for hop in range(4):
                   c=http.client.HTTPSConnection(HOST,timeout=48)
                   try:
-                      c.request(method,path,headers={"User-Agent":"SNAPTVNOW-QA-LQSA-Episode8/1.0", "Accept-Encoding":"identity",**(headers or {})})
+                      c.request(method,path,headers={"User-Agent":"SNAPTVNOW-QA-LQSA-Episode7/1.0", "Accept-Encoding":"identity",**(headers or {})})
                       r=c.getresponse()
                       if r.status in (301,302,303,307,308):
                           dest=urllib.parse.urlsplit(urllib.parse.urljoin("https://"+HOST+path,r.getheader("Location","")))
@@ -71,13 +71,13 @@ jobs:
               roots=[r for r in related if str(r.get("series_id","")).isdigit()]
               emit(stage="listing",size=len(listing),related=len(related),numeric=len(roots),exact=sum(normalized(r.get("name",""))=="laqueseavecina" for r in related))
               if len(roots)!=1: raise ValueError("catalog_identity")
-              deadline=time.monotonic()+360
+              deadline=time.monotonic()+35
               while True:
                   for r in roots:
                       detail=api("get_series_info",series_id=r["series_id"])
                       if "avecina" not in normalized((detail.get("info") or {}).get("name","")):raise ValueError("catalog_title")
                       season=detail.get("episodes",{}).get("17",[])
-                      matches=[ep for ep in season if int(ep.get("episode_num") or 0)==8 and str(ep.get("smn_profile",{}).get("episodeId",""))=="990017008"]
+                      matches=[ep for ep in season if int(ep.get("episode_num") or 0)==7 and str(ep.get("smn_profile",{}).get("episodeId",""))=="990017007"]
                       if len(matches)==1: break
                   else:
                       if time.monotonic()>=deadline: raise ValueError("episode_missing")
@@ -86,16 +86,16 @@ jobs:
                   break
               ep=matches[0]
               numbers=[int(item.get("episode_num") or 0) for item in season]
-              if sorted(numbers)!=list(range(1,9)) or any(str(item.get("smn_profile",{}).get("episodeId",""))!=str(990017000+int(item["episode_num"])) for item in season):raise ValueError("season_integrity")
+              if sorted(numbers)!=list(range(1,8)) or any(str(item.get("smn_profile",{}).get("episodeId",""))!=str(990017000+int(item["episode_num"])) for item in season):raise ValueError("season_integrity")
               emit(stage="catalog",season=17,title=ep["title"],numbers=numbers)
               if not str(ep.get("id","")).isdigit() or ep.get("container_extension")!="mp4":raise ValueError("invalid_descriptor")
               user=api()["user_info"]
               if int(user.get("active_cons",-1)) not in range(int(user.get("max_connections",0))):raise ValueError("qa_at_capacity")
               play="/series/"+urllib.parse.quote(USER,safe="")+"/"+urllib.parse.quote(PASSWORD,safe="")+"/"+str(ep["id"])+".mp4"
-              total=447653105
+              total=1369226648
               passed=0
-              for offset,expected in [[0,"ed7ae595f5c64b93901db38431414e54c4401b147b38ff04d6a1a53574d1bcaf"],[223826552,"454384094b1558264a2bac85b2c1d231f8000561b3ba1c42beebe37ab5404972"],[447587569,"31cbad6a4a152e64a7ac6a914a91dece3151d9036c6e308585fcfbc07943ebf7"]]:
-                  for attempt in (1,2):
+              for offset,expected in [[0,"45388e9ae74a9d18ea2aa277cc19dfde2aeed8c6db7bdecebb34d9356b053ec8"]]:
+                  for attempt in (1,):
                       got=False
                       begin=time.monotonic()
                       try:
@@ -105,8 +105,8 @@ jobs:
                       except OSError as exc:emit(stage="range",offset=offset,issue=type(exc).__name__,attempt=attempt)
                       if got: break
                   passed+=int(bool(got))
-              emit(stage="result",passed=passed,expected=3)
-              return passed==3
+              emit(stage="result",passed=passed,expected=1)
+              return passed==1
           try:
               success=main()
           except Exception as exc:
