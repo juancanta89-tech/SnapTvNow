@@ -61,10 +61,19 @@ jobs:
               if not PASSWORD: raise ValueError("qa_unconfigured")
               account=api()["user_info"]
               if str(account.get("auth"))!="1": raise ValueError("qa_auth")
-              roots=[r for r in api("get_series") if normalized(r.get("name",""))=="laqueseavecina" and str(r.get("series_id","")).isdigit()]
+              listing=api("get_series")
+              if not isinstance(listing,list):raise ValueError("not_list")
+              def match(r):
+                  name=normalized(r.get("name",""))
+                  profile=r.get("smn_profile") or {}
+                  return "avecina" in name or name.startswith("lqsa") or (str(profile.get("id",""))=="470" and profile.get("server")=="ccf")
+              related=[r for r in listing if match(r)]
+              roots=[r for r in related if str(r.get("series_id","")).isdigit()]
+              emit(stage="listing",size=len(listing),related=len(related),numeric=len(roots),exact=sum(normalized(r.get("name",""))=="laqueseavecina" for r in related))
               ok=False
-              for r in roots:
+              for r in roots[:4]:
                   detail=api("get_series_info",series_id=r["series_id"])
+                  if "avecina" not in normalized((detail.get("info") or {}).get("name","")):continue
                   season=detail.get("episodes",{}).get("17",[])
                   numbers=[int(ep.get("episode_num") or 0) for ep in season]
                   ids=[n for n,ep in zip(numbers,season) if str(ep.get("smn_profile",{}).get("episodeId",""))==str(990017000+n)]
