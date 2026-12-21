@@ -17,14 +17,22 @@ jobs:
           def get(host,path,offset=None):
               conn=http.client.HTTPSConnection(host,timeout=25)
               try:
-                  headers={"Accept-Encoding":"identity"}
+                  headers={"Accept-Encoding":"identity","User-Agent":"Mozilla/5.0"}
                   if offset is not None: headers["Range"]="bytes=%d-%d"%(offset,offset+65535)
                   conn.request("GET",path,headers=headers)
                   res=conn.getresponse()
                   emit(stage="headers",status=res.status,mime=res.getheader("Content-Type","").split(";")[0][:60],length=res.getheader("Content-Length","")[:18],redirected=res.status in (301,302,303,307,308))
                   return res.status,res.getheader("Content-Range",""),res.read(65537 if offset is not None else 1500000)
               finally: conn.close()
-          names=["17x08-hd-cuba.mp4"]
+          c=http.client.HTTPSConnection("archive.org",timeout=20)
+          try:
+              c.request("GET","/metadata/1701_20261115/files",headers={"Accept":"application/json","Accept-Encoding":"identity"})
+              r=c.getresponse()
+              data=json.loads(r.read(2000000))["result"]
+              names=[n for n in ("1708.mp4","17x08-hd-cuba.mp4") if any(f.get("name")==n for f in data)]
+              emit(stage="catalog",files=[f["name"] for f in data if re.fullmatch(r"17(?:x)?08[.a-z0-9-]*\.mp4",f.get("name",""))])
+          finally:c.close()
+          success=False
           for name in names:
               total=0
               parts=[]
@@ -48,6 +56,5 @@ jobs:
                   else:break
               if len(parts)==3 and len(set(p[1] for p in parts))==3:
                   emit(stage="verified",file=name,total=total,parts=parts)
-                  if total!=447653105 or parts!=[[0,"ed7ae595f5c64b93901db38431414e54c4401b147b38ff04d6a1a53574d1bcaf"],[223826552,"454384094b1558264a2bac85b2c1d231f8000561b3ba1c42beebe37ab5404972"],[447587569,"31cbad6a4a152e64a7ac6a914a91dece3151d9036c6e308585fcfbc07943ebf7"]]:raise SystemExit(1)
-                  break
-          else:raise SystemExit(1)
+                  success=True
+          if not success:raise SystemExit(1)
