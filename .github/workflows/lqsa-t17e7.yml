@@ -1,7 +1,7 @@
-name: Check LQSA episode 209 on SNAPTVNOW DNS
+name: Check LQSA episode 210 on SNAPTVNOW DNS
 on:
   push:
-    branches: [diagnostics/lqsa-t17e7-20261213]
+    branches: [diagnostics/lqsa-t17e8-20261220]
     paths: [.github/workflows/lqsa-t17e7.yml]
 permissions: {}
 jobs:
@@ -39,7 +39,7 @@ jobs:
               for hop in range(4):
                   c=http.client.HTTPSConnection(HOST,timeout=48)
                   try:
-                      c.request(method,path,headers={"User-Agent":"SNAPTVNOW-QA-LQSA-Episode7/1.0", "Accept-Encoding":"identity",**(headers or {})})
+                      c.request(method,path,headers={"User-Agent":"SNAPTVNOW-QA-LQSA-Episode8/1.0", "Accept-Encoding":"identity",**(headers or {})})
                       r=c.getresponse()
                       if r.status in (301,302,303,307,308):
                           dest=urllib.parse.urlsplit(urllib.parse.urljoin("https://"+HOST+path,r.getheader("Location","")))
@@ -67,7 +67,7 @@ jobs:
                   for r in roots:
                       detail=api("get_series_info",series_id=r["series_id"])
                       season=detail.get("episodes",{}).get("17",[])
-                      matches=[ep for ep in season if int(ep.get("episode_num") or 0)==7 and str(ep.get("smn_profile",{}).get("episodeId",""))=="990017007"]
+                      matches=[ep for ep in season if int(ep.get("episode_num") or 0)==8 and str(ep.get("smn_profile",{}).get("episodeId",""))=="990017008"]
                       if len(matches)==1: break
                   else:
                       if time.monotonic()>=deadline: raise ValueError("episode_missing")
@@ -76,15 +76,15 @@ jobs:
                   break
               ep=matches[0]
               numbers=[int(item.get("episode_num") or 0) for item in season]
-              if numbers.count(7)!=1 or not set(range(1,7)).issubset(numbers):raise ValueError("season_integrity")
+              if any(numbers.count(n)!=1 for n in range(1,9)):raise ValueError("season_integrity")
               emit(stage="catalog",season=17,title=ep["title"],numbers=numbers)
               if not str(ep.get("id","")).isdigit() or ep.get("container_extension")!="mp4":raise ValueError("invalid_descriptor")
               user=api()["user_info"]
               if int(user.get("active_cons",-1)) not in range(int(user.get("max_connections",0))):raise ValueError("qa_at_capacity")
               play="/series/"+urllib.parse.quote(USER,safe="")+"/"+urllib.parse.quote(PASSWORD,safe="")+"/"+str(ep["id"])+".mp4"
-              total=1369226648
+              total=447653105
               passed=0
-              for offset,expected in [[0,"45388e9ae74a9d18ea2aa277cc19dfde2aeed8c6db7bdecebb34d9356b053ec8"],[684613324,"50ae70badecf8e9ec9175ece2944e5cfdc458e19dffa8e1284b27dd72da7239c"],[1369161112,"d7e0a2210a2f9fbed3d23dc4b846f72d26047d37c500ef8e6a5d48b65416cf4a"]]:
+              for offset,expected in [[0,"ed7ae595f5c64b93901db38431414e54c4401b147b38ff04d6a1a53574d1bcaf"],[223826552,"454384094b1558264a2bac85b2c1d231f8000561b3ba1c42beebe37ab5404972"],[447587569,"31cbad6a4a152e64a7ac6a914a91dece3151d9036c6e308585fcfbc07943ebf7"]]:
                   for attempt in (1,2):
                       got=False
                       begin=time.monotonic()
