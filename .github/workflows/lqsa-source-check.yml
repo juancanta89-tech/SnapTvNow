@@ -17,10 +17,11 @@ jobs:
           def get(host,path,offset=None):
               conn=http.client.HTTPSConnection(host,timeout=25)
               try:
-                  headers={"Accept-Encoding":"identity"}
+                  headers={"Accept-Encoding":"identity","Accept":"text/html" if offset is None else "video/mp4, application/octet-stream"}
                   if offset is not None: headers["Range"]="bytes=%d-%d"%(offset,offset+65535)
                   conn.request("GET",path,headers=headers)
                   res=conn.getresponse()
+                  emit(stage="headers",target="page" if offset is None else "sample",status=res.status,mime=res.getheader("Content-Type","").split(";")[0][:60],declared_size=res.getheader("Content-Length","") if res.getheader("Content-Length","").isdigit() else None,identity=res.getheader("Content-Encoding","identity")=="identity")
                   return res.status,res.getheader("Content-Range",""),res.read(65537 if offset is not None else 1500000)
               finally: conn.close()
           base="1701_20261115"
@@ -34,12 +35,12 @@ jobs:
           status,_,buf=get("www.mediafire.com","/file/ufdrvu8jx3s07fc/17x08-hd-cuba.mp4/file")
           parser=Link()
           parser.feed(buf.decode("utf8","ignore"))
-          emit(stage="public_link",status=status,links=len(parser.links))
+          emit(stage="public_link",status=status,links=len(parser.links),bytes_received=len(buf))
           if len(parser.links)!=1: raise SystemExit(1)
           url=urlsplit(parser.links[0])
           allowed=url.scheme=="https" and re.fullmatch(r"download[0-9]*\.mediafire\.com",url.netloc) and not url.query and re.fullmatch(r"/[A-Za-z0-9_~%+=.-]+/ufdrvu8jx3s07fc/17x08-hd-cuba.mp4",url.path)
           emit(stage="public_target",allowed=bool(allowed),segments=len(url.path.split("/")),file_match=url.path.endswith("/17x08-hd-cuba.mp4"),has_query=bool(url.query),host_match=bool(re.fullmatch(r"download[0-9]*\.mediafire\.com",url.netloc)))
-          if not allowed:raise SystemExit(1)
+          if not allowed or url.port or len(parser.links[0])>4096 or re.search(r"%2f|%5c",url.path,re.I):raise SystemExit(1)
           names=["17x08-hd-cuba.mp4"]
           for name in names:
               total=0
