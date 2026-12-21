@@ -1,4 +1,4 @@
-name: Check LQSA episode 210 on SNAPTVNOW DNS
+name: Check season 17 catalog after rollback
 on:
   push:
     branches: [diagnostics/lqsa-t17e8-20261220]
@@ -9,7 +9,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 12
     steps:
-      - name: Check customer catalog and episode ranges
+      - name: Check season numbers without opening playback
         env:
           QA_PASSWORD: ${{ secrets.DIEGUITO2026_PASSWORD }}
         shell: python
@@ -39,7 +39,7 @@ jobs:
               for hop in range(4):
                   c=http.client.HTTPSConnection(HOST,timeout=48)
                   try:
-                      c.request(method,path,headers={"User-Agent":"SNAPTVNOW-QA-LQSA-Episode8/1.0", "Accept-Encoding":"identity",**(headers or {})})
+                      c.request(method,path,headers={"User-Agent":"SNAPTVNOW-QA-LQSA-Catalog/1.0", "Accept-Encoding":"identity",**(headers or {})})
                       r=c.getresponse()
                       if r.status in (301,302,303,307,308):
                           dest=urllib.parse.urlsplit(urllib.parse.urljoin("https://"+HOST+path,r.getheader("Location","")))
@@ -70,43 +70,17 @@ jobs:
               related=[r for r in listing if match(r)]
               roots=[r for r in related if str(r.get("series_id","")).isdigit()]
               emit(stage="listing",size=len(listing),related=len(related),numeric=len(roots),exact=sum(normalized(r.get("name",""))=="laqueseavecina" for r in related))
-              if len(roots)!=1: raise ValueError("catalog_identity")
-              deadline=time.monotonic()+360
-              while True:
-                  for r in roots:
-                      detail=api("get_series_info",series_id=r["series_id"])
-                      if "avecina" not in normalized((detail.get("info") or {}).get("name","")):raise ValueError("catalog_title")
-                      season=detail.get("episodes",{}).get("17",[])
-                      matches=[ep for ep in season if int(ep.get("episode_num") or 0)==8 and str(ep.get("smn_profile",{}).get("episodeId",""))=="990017008"]
-                      if len(matches)==1: break
-                  else:
-                      if time.monotonic()>=deadline: raise ValueError("episode_missing")
-                      time.sleep(18)
-                      continue
-                  break
-              ep=matches[0]
-              numbers=[int(item.get("episode_num") or 0) for item in season]
-              if sorted(numbers)!=list(range(1,9)) or any(str(item.get("smn_profile",{}).get("episodeId",""))!=str(990017000+int(item["episode_num"])) for item in season):raise ValueError("season_integrity")
-              emit(stage="catalog",season=17,title=ep["title"],numbers=numbers)
-              if not str(ep.get("id","")).isdigit() or ep.get("container_extension")!="mp4":raise ValueError("invalid_descriptor")
-              user=api()["user_info"]
-              if int(user.get("active_cons",-1)) not in range(int(user.get("max_connections",0))):raise ValueError("qa_at_capacity")
-              play="/series/"+urllib.parse.quote(USER,safe="")+"/"+urllib.parse.quote(PASSWORD,safe="")+"/"+str(ep["id"])+".mp4"
-              total=447653105
-              passed=0
-              for offset,expected in [[0,"ed7ae595f5c64b93901db38431414e54c4401b147b38ff04d6a1a53574d1bcaf"],[223826552,"454384094b1558264a2bac85b2c1d231f8000561b3ba1c42beebe37ab5404972"],[447587569,"31cbad6a4a152e64a7ac6a914a91dece3151d9036c6e308585fcfbc07943ebf7"]]:
-                  for attempt in (1,2):
-                      got=False
-                      begin=time.monotonic()
-                      try:
-                          st,cr,cl,ct,part=fetch("GET",play,65537,{"Range":f"bytes={offset}-{offset+65535}"})
-                          got=st==206 and cr==f"bytes {offset}-{offset+65535}/{total}" and len(part)==65536 and hashlib.sha256(part).hexdigest()==expected and (offset or part[4:8]==b"ftyp")
-                          emit(stage="range",offset=offset,http=st,length=len(part),matched=bool(got),attempt=attempt,elapsed=round(time.monotonic()-begin,2))
-                      except OSError as exc:emit(stage="range",offset=offset,issue=type(exc).__name__,attempt=attempt)
-                      if got: break
-                  passed+=int(bool(got))
-              emit(stage="result",passed=passed,expected=3)
-              return passed==3
+              ok=False
+              for r in roots[:4]:
+                  detail=api("get_series_info",series_id=r["series_id"])
+                  if "avecina" not in normalized((detail.get("info") or {}).get("name","")):continue
+                  season=detail.get("episodes",{}).get("17",[])
+                  numbers=[int(ep.get("episode_num") or 0) for ep in season]
+                  ids=[n for n,ep in zip(numbers,season) if str(ep.get("smn_profile",{}).get("episodeId",""))==str(990017000+n)]
+                  emit(stage="season",numbers=numbers,verified_ids=ids)
+                  if sorted(numbers)==list(range(1,8)) and sorted(ids)==list(range(1,8)): ok=True
+              emit(stage="result",series=len(roots),restored=ok)
+              return ok
           try:
               success=main()
           except Exception as exc:
