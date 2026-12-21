@@ -14,47 +14,46 @@ jobs:
         run: |
           import json, http.client, re, hashlib, time, struct
           def emit(**d): print(json.dumps(d),flush=True)
-          def get(host,path,offset=None):
+          def get(host,path,offset=None,length=65536):
               conn=http.client.HTTPSConnection(host,timeout=25)
               try:
                   headers={"Accept-Encoding":"identity","User-Agent":"Mozilla/5.0"}
-                  if offset is not None: headers["Range"]="bytes=%d-%d"%(offset,offset+65535)
+                  if offset is not None: headers["Range"]="bytes=%d-%d"%(offset,offset+length-1)
                   conn.request("GET",path,headers=headers)
                   res=conn.getresponse()
                   emit(stage="headers",status=res.status,mime=res.getheader("Content-Type","").split(";")[0][:60],length=res.getheader("Content-Length","")[:18],redirected=res.status in (301,302,303,307,308))
-                  return res.status,res.getheader("Content-Range",""),res.read(65537 if offset is not None else 1500000)
+                  return res.status,res.getheader("Content-Range",""),res.read(length+1 if offset is not None else 1500000)
               finally: conn.close()
-          c=http.client.HTTPSConnection("archive.org",timeout=20)
-          try:
-              c.request("GET","/metadata/1701_20261115/files",headers={"Accept":"application/json","Accept-Encoding":"identity"})
-              r=c.getresponse()
-              data=json.loads(r.read(2000000))["result"]
-              names=[n for n in ("1708.mp4","17x08-hd-cuba.mp4") if any(f.get("name")==n for f in data)]
-              emit(stage="catalog",files=[f["name"] for f in data if re.fullmatch(r"17(?:x)?08[.a-z0-9-]*\.mp4",f.get("name",""))])
-          finally:c.close()
-          success=False
-          for name in names:
-              total=0
-              parts=[]
-              for i in range(3):
-                  offset=[0,total//2,total-65536][i]
-                  for attempt in range(2):
-                      try:
-                          status,cr,part=get("ia600409.us.archive.org","/23/items/1701_20261115/"+name,offset)
-                          emit(stage="sample",file=name,status=status,offset=offset,length=len(part))
-                          if status!=206 or len(part)!=65536 or not cr.startswith(f"bytes {offset}-{offset+65535}/"):continue
-                          size=int(cr.split("/")[-1])
-                          if (total and total!=size) or size<100000000 or (i==0 and part[4:8]!=b"ftyp"):continue
-                          total=size
-                          pos=part.find(b"mvhd")
-                          if 0<pos<len(part)-40:
-                              scale,duration=struct.unpack_from(">II" if part[pos+4]==0 else ">IQ",part,pos+(16 if part[pos+4]==0 else 24))
-                              if scale:emit(stage="duration",seconds=round(duration/scale,3))
-                          parts.append([offset,hashlib.sha256(part).hexdigest()])
-                          break
-                      except Exception as exc:emit(stage="error",error=type(exc).__name__)
-                  else:break
-              if len(parts)==3 and len(set(p[1] for p in parts))==3:
-                  emit(stage="verified",file=name,total=total,parts=parts)
-                  success=True
-          if not success:raise SystemExit(1)
+          host="ia600409.us.archive.org"
+          path="/23/items/1701_20261115/1708.mp4"
+          total=1291921462
+          def read(pos,n):
+              status,cr,part=get(host,path,pos,n)
+              if status!=206 or cr!=f"bytes {pos}-{pos+n-1}/{total}" or len(part)!=n: raise SystemExit(1)
+              return part
+          pos=0
+          for _ in range(10):
+              h=read(pos,32)
+              size,box=struct.unpack_from(">I4s",h)
+              if size==1:size=struct.unpack_from(">Q",h,8)[0]
+              if size<8 or pos+size>total:raise SystemExit(1)
+              if box==b"moov":
+                  buf=read(pos,min(65536,size))
+                  m=buf.find(b"mvhd")
+                  if m<0:raise SystemExit(1)
+                  scale,dur=struct.unpack_from(">II" if buf[m+4]==0 else ">IQ",buf,m+(16 if buf[m+4]==0 else 24))
+                  start=pos+8
+                  tracks=[]
+                  for i in range(24):
+                      if start+8>pos+size:break
+                      b=read(start,min(1024,pos+size-start))
+                      n,t=struct.unpack_from(">I4s",b)
+                      if n<8:break
+                      if t==b"trak":
+                          ix=b.find(b"hdlr")
+                          if ix>0 and b[ix+12:ix+16] in [b"vide",b"soun"]:tracks.append(b[ix+12:ix+16].decode())
+                      start+=n
+                  emit(stage="metadata",duration=round(dur/scale,3),tracks=tracks)
+                  break
+              pos+=size
+          else:raise SystemExit(1)
