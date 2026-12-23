@@ -52,7 +52,7 @@ jobs:
            if int(used)>=int(limit): raise ValueError("qa_guard")
           try:
            if not PASS: raise ValueError("qa_unconfigured")
-           time.sleep(max(0,min(68,1797998987-time.time())))
+           time.sleep(max(0,min(68,1797999295-time.time())))
            check_slot("account")
 
            rows=api("get_live_streams")
@@ -60,9 +60,9 @@ jobs:
            found=[x for x in rows if isinstance(x,dict) and str(x.get("stream_id",""))=="59240" and str(x.get("name","")).strip().casefold()=="meridiano tv"]
            emit(stage="catalog",matches=len(found))
            if len(found)!=1: raise ValueError("channel_absent_or_ambiguous")
-           for role in ("A",):
-            if time.time()>=1797999543:raise ValueError("expired")
-            UA="SNAPTVNOW-Puebla-List2-"+role+" "+os.getenv("GITHUB_RUN_ID","local")+"-"+os.getenv("GITHUB_RUN_ATTEMPT","0")
+           for role in ("L","A"):
+            if time.time()>=1797999788:raise ValueError("expired")
+            UA="SNAPTVNOW-Puebla-Idle3-"+role+" "+os.getenv("GITHUB_RUN_ID","local")+"-"+os.getenv("GITHUB_RUN_ATTEMPT","0")
             emit(stage="route",route=role)
             check_slot("preflight")
             x=found[-1];sid=str(x.get("stream_id",""))
@@ -99,7 +99,8 @@ jobs:
                info["video_decode_ok"]=video.returncode==0 and len(hashes)>=4 and len(set(hashes))>1
               emit(**info)
             finally:c.close()
-            time.sleep(1)
+            if info.get("marked") and info.get("video_decode_ok") and info.get("audio_decode_ok"):break
+            time.sleep(4)
           except Exception as e:emit(stage="end",reason=type(e).__name__,code=str(e) if isinstance(e,ValueError) and re.fullmatch(r"[a-z_]{1,40}",str(e)) else "unavailable")
           
 
