@@ -35,8 +35,8 @@ jobs:
             c.request("POST" if fields is not None else "GET",path,body=urllib.parse.urlencode(fields) if fields is not None else None,headers={"Content-Type":"application/x-www-form-urlencoded","User-Agent":UA,"Accept-Encoding":"identity"})
             return c,c.getresponse()
            except: c.close();raise
-          def api(action=""):
-           c,r=request("/player_api.php",{"username":USER,"password":PASS,"action":action})
+          def api(action="",cat=None):
+           c,r=request("/player_api.php",{"username":USER,"password":PASS,"action":action,**({"category_id":cat} if cat else {})})
            try:
             if r.status!=200: emit(stage="catalog",http=r.status);raise ValueError("api_failed")
             b=r.read(32000001)
@@ -52,17 +52,25 @@ jobs:
            if int(used)>=int(limit): raise ValueError("qa_guard")
           try:
            if not PASS: raise ValueError("qa_unconfigured")
-           time.sleep(max(0,min(68,1797999914-time.time())))
+           time.sleep(max(0,min(68,1798000205-time.time())))
            check_slot("account")
 
            rows=api("get_live_streams")
            if not isinstance(rows,list):raise ValueError("catalog_invalid")
-           found=[x for x in rows if isinstance(x,dict) and str(x.get("stream_id",""))=="59240" and str(x.get("name","")).strip().casefold()=="meridiano tv"]
+           import unicodedata
+           cats=api("get_live_categories")
+           mx=[str(x.get("category_id")) for x in cats if re.sub("[^a-z]+"," ",unicodedata.normalize("NFD",x.get("category_name","").casefold()).encode("ascii","ignore").decode()).strip() in ("mexico","canales mexico")]
+           mer=[x for x in rows if str(x.get("stream_id"))=="59240" and x.get("name","").strip().casefold()=="meridiano tv"]
+           found=[x for x in rows if x.get("name","").strip().casefold()=="televisa puebla"]
+           emit(stage="folders",mexico=len(mx),in_mexico=sum(str(x.get("category_id")) in mx for x in found),meridiano=len(mer),distinct=all(str(x.get("stream_id"))!="59240" for x in found))
+           if len(found)==1:
+            filtered=api("get_live_streams",str(found[0]["category_id"]))
+            emit(stage="filtered",count=sum(x.get("name")=="Televisa Puebla" for x in filtered))
            emit(stage="catalog",matches=len(found))
            if len(found)!=1: raise ValueError("channel_absent_or_ambiguous")
-           for role in ("L","A"):
-            if time.time()>=1798000261:raise ValueError("expired")
-            UA="SNAPTVNOW-Puebla-Idle6-"+role+" "+os.getenv("GITHUB_RUN_ID","local")+"-"+os.getenv("GITHUB_RUN_ATTEMPT","0")
+           for role in ("MX",):
+            if time.time()>=1798001333:raise ValueError("expired")
+            UA="SNAPTVNOW-Puebla-Catalog-"+role+" "+os.getenv("GITHUB_RUN_ID","local")+"-"+os.getenv("GITHUB_RUN_ATTEMPT","0")
             emit(stage="route",route=role)
             check_slot("preflight")
             x=found[-1];sid=str(x.get("stream_id",""))
