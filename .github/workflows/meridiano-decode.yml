@@ -53,7 +53,7 @@ jobs:
            if int(used)>=int(limit): raise ValueError("qa_guard")
           try:
            if not PASS: raise ValueError("qa_unconfigured")
-           time.sleep(max(0,min(68,1798000205-time.time())))
+           time.sleep(max(0,min(68,1798000338-time.time())))
            check_slot("account")
 
            rows=api("get_live_streams")
