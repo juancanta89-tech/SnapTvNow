@@ -88,8 +88,8 @@ jobs:
                 try:
                  emit(stage="child_http",status=r2.status)
                  if r2.status==200:
-                  b2=r2.read(262145);t2=b2.decode("utf8","replace")
-                  emit(stage="child",hls=t2.startswith("#EXTM3U"),finite=bool(re.search(r"^#EXT-X-ENDLIST\s*$",t2,re.M)),segments=len(re.findall(r"^#EXTINF:",t2,re.M)),unsupported=bool(re.search(r"^#EXT-X-(?:STREAM-INF|I-FRAME-STREAM-INF|MEDIA:|MAP|KEY|SESSION-KEY|BYTERANGE|DISCONTINUITY|PART|GAP|SKIP)",t2,re.M)),oversize=len(b2)>262144)
+                  b2=r2.read(8388609);t2=b2.decode("utf8","replace")
+                  emit(stage="child",hls=t2.startswith("#EXTM3U"),finite=bool(re.search(r"^#EXT-X-ENDLIST\s*$",t2,re.M)),segments=len(re.findall(r"^#EXTINF:",t2,re.M)),unsupported=bool(re.search(r"^#EXT-X-(?:STREAM-INF|I-FRAME-STREAM-INF|MEDIA:|MAP|KEY|SESSION-KEY|BYTERANGE|DISCONTINUITY|PART|GAP|SKIP)",t2,re.M)),oversize=len(b2)>8388608,bytes=len(b2),target_duration=(re.search(r"^#EXT-X-TARGETDURATION:(\d+)",t2,re.M).group(1) if re.search(r"^#EXT-X-TARGETDURATION:(\d+)",t2,re.M) else None),duration_seconds=round(sum(float(x) for x in re.findall(r"^#EXTINF:([0-9.]+),",t2,re.M)),2))
                 finally:c2.close()
                else:emit(stage="child_skipped",reason="outside_dns_origin")
             else:emit(stage="manifest_skipped",reason="no_safe_test_slot_or_format")
