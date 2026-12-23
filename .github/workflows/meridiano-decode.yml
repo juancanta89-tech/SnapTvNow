@@ -1,4 +1,4 @@
-name: Puebla limited service QA - two independent routes
+name: VOD resume capability - read only
 on:
   push:
     branches: [diagnostics/puebla-20261222]
@@ -12,13 +12,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 6
     steps:
-      - name: Prepare local media inspector
-        run: |
-          if ! command -v ffprobe >/dev/null; then
-            sudo apt-get update -qq
-            sudo apt-get install -y -qq --no-install-recommends ffmpeg >/dev/null
-          fi
-      - name: Read and play the requested channel with the service QA line
+      - name: Check VOD formats and progress capability read-only
         env:
           QA_PASSWORD: ${{ secrets.DIEGUITO2026_PASSWORD }}
         shell: python
@@ -35,82 +29,38 @@ jobs:
             c.request("POST" if fields is not None else "GET",path,body=urllib.parse.urlencode(fields) if fields is not None else None,headers={"Content-Type":"application/x-www-form-urlencoded","User-Agent":UA,"Accept-Encoding":"identity"})
             return c,c.getresponse()
            except: c.close();raise
-          def api(action="",cat=None):
-           emit(stage="request",action=action,filtered=bool(cat))
-           c,r=request("/player_api.php",{"username":USER,"password":PASS,"action":action,**({"category_id":cat} if cat else {})})
+          from collections import Counter
+          def api(action="",**params):
+           c,r=request("/player_api.php",{"username":USER,"password":PASS,"action":action,**params})
            try:
-            if r.status!=200: emit(stage="catalog",http=r.status,err=str(re.findall(rb'"error":"([a-z_]+)"',r.read(256))));raise ValueError("api_failed")
-            b=r.read(32000001)
-            if len(b)>32000000: raise ValueError("catalog_size")
+            if r.status!=200:
+             emit(stage="api",operation=action,http=r.status)
+             return None
+            b=r.read(64000001)
+            if len(b)>64000000:raise ValueError("catalog_size")
             return json.loads(b)
            finally:c.close()
-          def check_slot(stage):
-           ui=api().get("user_info",{})
-           if str(ui.get("auth"))!="1" or ui.get("status")!="Active" or ui.get("username")!=USER:raise ValueError("qa_unavailable")
-           used,limit=str(ui.get("active_cons")),str(ui.get("max_connections"))
-           if limit!="3" or used not in ("0","1","2","3"): raise ValueError("qa_capacity_unknown")
-           emit(stage=stage,active=int(used),limit=3)
-           if int(used)>=int(limit): raise ValueError("qa_guard")
+          def fmt(x):
+           f=str(x.get("container_extension","")).lower()
+           return f if f in ("mp4","mkv","avi","ts","m3u8","mov","webm","m4v") else "other"
           try:
-           if not PASS: raise ValueError("qa_unconfigured")
-           time.sleep(max(0,min(68,1798000205-time.time())))
-           check_slot("account")
-
-           rows=api("get_live_streams")
-           if not isinstance(rows,list):raise ValueError("catalog_invalid")
-           import unicodedata
-           cats=api("get_live_categories")
-           mx=[str(x.get("category_id")) for x in cats if re.sub("[^a-z]+"," ",unicodedata.normalize("NFD",x.get("category_name","").casefold()).encode("ascii","ignore").decode()).strip() in ("mexico","canales mexico")]
-           mer=[x for x in rows if str(x.get("stream_id"))=="59240" and x.get("name","").strip().casefold()=="meridiano tv"]
-           emit(stage="check_mer",ids=[str(x.get("stream_id")) for x in rows if "meridiano" in str(x.get("name")).casefold()][:4],old_id=sum(str(x.get("stream_id"))=="59240" for x in rows),puebla=[str(x.get("stream_id")) for x in rows if x.get("name")=="Televisa Puebla"])
-           found=[x for x in rows if x.get("name","").strip().casefold()=="televisa puebla"]
-           emit(stage="folders",mexico=len(mx),in_mexico=sum(str(x.get("category_id")) in mx for x in found),meridiano=len(mer),distinct=all(str(x.get("stream_id"))!="59240" for x in found))
-           if len(found)==1:
-            filtered=api("get_live_streams",str(found[0]["category_id"]))
-            emit(stage="filtered",count=sum(x.get("name")=="Televisa Puebla" for x in filtered))
-           emit(stage="catalog",matches=len(found))
-           if len(found)!=1: raise ValueError("channel_absent_or_ambiguous")
-           for role in ("MX",):
-            if time.time()>=1798001333:raise ValueError("expired")
-            UA="SNAPTVNOW-Puebla-Catalog-"+role+" "+os.getenv("GITHUB_RUN_ID","local")+"-"+os.getenv("GITHUB_RUN_ATTEMPT","0")
-            emit(stage="route",route=role)
-            check_slot("preflight")
-            x=found[-1];sid=str(x.get("stream_id",""))
-            if not re.fullmatch(r"[0-9]{1,16}",sid):raise ValueError("channel_id")
-            path="/live/"+USER+"/"+urllib.parse.quote(PASS,safe="")+"/"+sid+".ts"
-            start=time.monotonic();c,r=request(path,timeout=45)
-            try:
-             info={"stage":"play","route":role,"marked":r.getheader("X-Puebla-Route")==role,"http":r.status,"headers_s":round(time.monotonic()-start,1)}
-             if r.status!=200:emit(**info)
-             else:
-              b=bytearray();end=time.monotonic()+12
-              while time.monotonic()<end and len(b)<12000000:
-               z=r.read1(65536)
-               if not z:break
-               b.extend(z)
-              r.close();c.close()
-              info.update(bytes=len(b),seconds=round(time.monotonic()-start,1),ts=any(b[k:k+1]==b"G" and b[k+188:k+189]==b"G" and b[k+376:k+377]==b"G" for k in range(min(188,len(b)))))
-              if info["ts"]:
-               p=subprocess.run(["ffprobe","-v","fatal","-protocol_whitelist","pipe","-f","mpegts","-i","pipe:0","-show_entries","stream=codec_name,codec_type,width,height","-of","json"],input=b,capture_output=True,timeout=25)
-               try:
-                streams=json.loads(p.stdout).get("streams",[])
-                info["streams"]=[{k:v for k,v in s.items() if k in ("codec_name","codec_type","width","height")} for s in streams]
-               except:info["streams"]=[]
-              if info.get("ts"):
-               video=subprocess.run(["ffmpeg","-hide_banner","-loglevel","error","-protocol_whitelist","pipe","-f","mpegts","-i","pipe:0","-map","0:v:0","-an","-frames:v","4","-f","framehash","pipe:1"],input=b,capture_output=True,timeout=25)
-               hashes=[line.split(",")[-1].strip() for line in video.stdout.decode("ascii","ignore").splitlines() if line and not line.startswith("#") and "," in line]
-               info["decoded_video_frames"]=len(hashes)
-               info["different_video_frames"]=len(set(hashes))
-               audio=subprocess.run(["ffmpeg","-hide_banner","-loglevel","error","-protocol_whitelist","pipe","-f","mpegts","-i","pipe:0","-map","0:a:0","-vn","-t","3","-f","s16le","pipe:1"],input=b,capture_output=True,timeout=25)
-               info["decoded_audio_bytes"]=len(audio.stdout)
-               import array
-               pcm=array.array("h",audio.stdout)
-               info["audio_decode_ok"]=audio.returncode==0 and len(pcm)>=16000 and max(pcm)-min(pcm)>64
-               info["video_decode_ok"]=video.returncode==0 and len(hashes)>=4 and len(set(hashes))>1
-              emit(**info)
-            finally:c.close()
-            if info.get("marked") and info.get("video_decode_ok") and info.get("audio_decode_ok"):break
-            time.sleep(4)
-          except Exception as e:emit(stage="end",reason=type(e).__name__,code=str(e) if isinstance(e,ValueError) and re.fullmatch(r"[a-z_]{1,40}",str(e)) else "unavailable")
-          
-
+           if not PASS:raise ValueError("qa_unconfigured")
+           login=api()
+           if not login or str(login.get("user_info",{}).get("auth"))!="1":raise ValueError("qa_auth")
+           progress=api("get_watch_progress")
+           emit(stage="progress",supported=isinstance(progress,dict) and isinstance(progress.get("records"),list),records=len(progress.get("records",[])) if isinstance(progress,dict) else 0)
+           movies=api("get_vod_streams")
+           if isinstance(movies,list):emit(stage="movies",count=len(movies),formats=dict(Counter(fmt(x) for x in movies if isinstance(x,dict))))
+           series=api("get_series")
+           if isinstance(series,list):
+            rows=[x for x in series if isinstance(x,dict) and str(x.get("series_id","")).isdigit()]
+            picks=[rows[i] for i in sorted({0,len(rows)//2,len(rows)-1})] if rows else []
+            episodes=[]
+            for x in picks:
+             info=api("get_series_info",series_id=str(x["series_id"]))
+             if isinstance(info,dict) and isinstance(info.get("episodes"),dict):
+              for es in info["episodes"].values():
+               if isinstance(es,list):episodes.extend(e for e in es if isinstance(e,dict))
+            emit(stage="series",count=len(rows),sample_size=len(picks),episodes=len(episodes),formats=dict(Counter(fmt(e) for e in episodes)))
+           emit(stage="done",read_only=True)
+          except Exception as e:emit(stage="end",reason=type(e).__name__)
