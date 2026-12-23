@@ -62,5 +62,22 @@ jobs:
               for es in info["episodes"].values():
                if isinstance(es,list):episodes.extend(e for e in es if isinstance(e,dict))
             emit(stage="series",count=len(rows),sample_size=len(picks),episodes=len(episodes),formats=dict(Counter(fmt(e) for e in episodes)))
-           emit(stage="done",read_only=True)
+            valid=[e for e in episodes if fmt(e)=="m3u8" and str(e.get("id","")).isdigit()]
+            check=api()
+            ui=check.get("user_info",{}) if isinstance(check,dict) else {}
+            used,limit=str(ui.get("active_cons","")),str(ui.get("max_connections",""))
+            if valid and used.isdigit() and limit.isdigit() and int(limit)-int(used)>=2:
+             sid=str(valid[0]["id"])
+             path="/series/"+urllib.parse.quote(USER,safe="")+"/"+urllib.parse.quote(PASS,safe="")+"/"+sid+".m3u8"
+             c,r=request(path,timeout=25)
+             try:
+              emit(stage="manifest_http",status=r.status,redirect=r.status in (301,302,303,307,308))
+              if r.status==200:
+               b=r.read(262145)
+               txt=b.decode("utf8","replace")
+               hls=txt.startswith("#EXTM3U")
+               emit(stage="manifest",hls=hls,finite=hls and bool(re.search(r"^#EXT-X-ENDLIST\s*$",txt,re.M)),master=hls and "#EXT-X-STREAM-INF:" in txt,segments=len(re.findall(r"^#EXTINF:",txt,re.M)) if hls else 0,oversize=len(b)>262144)
+             finally:c.close()
+            else:emit(stage="manifest_skipped",reason="no_safe_test_slot_or_format")
+           emit(stage="done",read_only_catalog=True,manifest_probe=True)
           except Exception as e:emit(stage="end",reason=type(e).__name__)
