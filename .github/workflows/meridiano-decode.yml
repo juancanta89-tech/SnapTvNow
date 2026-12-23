@@ -36,9 +36,10 @@ jobs:
             return c,c.getresponse()
            except: c.close();raise
           def api(action="",cat=None):
+           emit(stage="request",action=action,filtered=bool(cat))
            c,r=request("/player_api.php",{"username":USER,"password":PASS,"action":action,**({"category_id":cat} if cat else {})})
            try:
-            if r.status!=200: emit(stage="catalog",http=r.status);raise ValueError("api_failed")
+            if r.status!=200: emit(stage="catalog",http=r.status,err=str(re.findall(rb'"error":"([a-z_]+)"',r.read(256))));raise ValueError("api_failed")
             b=r.read(32000001)
             if len(b)>32000000: raise ValueError("catalog_size")
             return json.loads(b)
