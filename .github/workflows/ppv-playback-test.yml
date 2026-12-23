@@ -1,0 +1,151 @@
+name: Playback acceptance tests for three scheduled events
+on:
+  schedule:
+    - cron: "4,14,24,34,44,54 * * * *"
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: [".github/workflows/ppv-playback-test.yml"]
+permissions:
+  id-token: write
+concurrency:
+  group: snap-ppv-playback-tests
+  cancel-in-progress: false
+jobs:
+  verify:
+    if: github.repository_id == '1388310940' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Check only announced events using the service test account
+        env:
+          QA_PASSWORD: ${{ secrets.DIEGUITO2026_PASSWORD }}
+        shell: python
+        run: |
+          import array, http.client, json, os, re, shutil, subprocess, sys, time, urllib.parse
+
+          HOST = "api.snaptvnow.com"
+          PATH = "/qa/ppv-playback-v1"
+          UA = "SNAPTVNOW-Operations-Channel-Check/2.0 PPV "+os.getenv("GITHUB_RUN_ID","local")+"-"+os.getenv("GITHUB_RUN_ATTEMPT","0")
+
+          def identity():
+              u=urllib.parse.urlsplit(os.environ["ACTIONS_ID_TOKEN_REQUEST_URL"])
+              if u.scheme!="https" or not u.hostname.endswith(".actions.githubusercontent.com"): raise ValueError("runner")
+              url=u.path+"?"+u.query+"&audience="+urllib.parse.quote("https://"+HOST+PATH,safe="")
+              conn=http.client.HTTPSConnection(u.hostname,timeout=10)
+              try:
+                  conn.request("GET",url,headers={"Authorization":"Bearer "+os.environ["ACTIONS_ID_TOKEN_REQUEST_TOKEN"]})
+                  res=conn.getresponse()
+                  if res.status!=200: raise ValueError("identity")
+                  return json.loads(res.read(24000))["value"]
+              finally: conn.close()
+
+          def post(path,body,token=None):
+              conn=http.client.HTTPSConnection(HOST,timeout=25)
+              headers={"User-Agent":UA,"Cache-Control":"no-store","Content-Type":"application/json" if token else "application/x-www-form-urlencoded"}
+              if token: headers["Authorization"]="Bearer "+token
+              try:
+                  conn.request("POST",path,body=json.dumps(body) if token else urllib.parse.urlencode(body),headers=headers)
+                  response=conn.getresponse()
+                  if response.status!=200:
+                      print("Service QA HTTP",response.status,flush=True)
+                      raise ValueError("http")
+                  return json.loads(response.read(32000))
+              finally: conn.close()
+
+          def has_capacity(user,password):
+              login=post("/player_api.php",{"username":user,"password":password})
+              x=login.get("user_info",{})
+              if not (str(x.get("auth"))=="1" and x.get("status")=="Active" and str(x.get("username","")).casefold()==user.casefold()):raise ValueError("login")
+              return str(x.get("max_connections"))=="3" and str(x.get("active_cons")) in ("0","1")
+
+          def read_sample(user,password,sid):
+              endpoint="/live/"+urllib.parse.quote(user,safe="")+"/"+urllib.parse.quote(password,safe="")+"/"+sid+".ts"
+              conn=http.client.HTTPSConnection(HOST,timeout=17)
+              try:
+                  conn.request("GET",endpoint,headers={"User-Agent":UA,"Connection":"close"})
+                  res=conn.getresponse()
+                  try:
+                      if res.status!=200 or "text/" in str(res.getheader("Content-Type","")).lower():return b""
+                      data=bytearray()
+                      until=time.monotonic()+10
+                      while time.monotonic()<until and len(data)<12*1024*1024:
+                          if conn.sock: conn.sock.settimeout(4)
+                          part=res.read1(65536)
+                          if not part:break
+                          data.extend(part)
+                      return bytes(data)
+                  finally: res.close()
+              finally: conn.close()
+
+          def ff(data,opts):
+              # Only memory pipes; no provider URLs, files, runner credentials or network access for the decoder.
+              command=["ffmpeg","-hide_banner","-loglevel","error","-nostdin","-max_alloc","67108864","-protocol_whitelist","pipe",
+                  "-threads","2","-probesize","5000000","-analyzeduration","3000000","-f","mpegts","-i","pipe:0","-t","8"]+opts+["pipe:1"]
+              proc=subprocess.run(command,input=data,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,
+                  env={"PATH":os.environ.get("PATH","/usr/bin:/bin"),"LANG":"C"},timeout=14)
+              return proc.stdout if proc.returncode==0 else b""
+
+          def grade(data):
+              if len(data)<188*40: return (0,0)
+              v=ff(data,["-map","0:v:0","-an","-vf","fps=4,scale=96:54:flags=area,format=gray","-pix_fmt","gray","-f","rawvideo"])
+              span=96*54
+              prev=None
+              motion=0
+              for start in range(0,len(v)-span+1,span):
+                  frame=v[start:start+span]
+                  if max(frame)-min(frame)<18 or sum(px>18 for px in frame)<span//50: continue
+                  if prev is not None and sum(abs(a-b)>6 for a,b in zip(frame,prev))>=span//100:motion+=1
+                  prev=frame
+              pcm=ff(data,["-map","0:a:0","-vn","-ac","1","-ar","8000","-f","s16le"])
+              sound=0
+              for i in range(0,len(pcm)-1599,1600):
+                  samples=array.array("h",pcm[i:i+1600])
+                  if sys.byteorder!="little":samples.byteswap()
+                  mean=sum(samples)/len(samples)
+                  if sum((x-mean)**2 for x in samples)>len(samples)*80**2:sound+=1
+              return motion,sound
+
+          def run_suite():
+              stage="runner"
+              try:
+                  jwt=identity()
+                  stage="catalog"
+                  plan=post(PATH,{"op":"plan"},jwt)
+                  tests=plan["tests"]
+                  if not plan["ok"] or len(tests)>3 or len({x["slot"] for x in tests})!=len(tests): raise ValueError("plan")
+                  print("catalog verified; slots found =",plan["found"],"eligible =",len(tests),flush=True)
+                  user=plan["qa"]
+                  password=os.environ.get("QA_PASSWORD","")
+                  if not user or not password: raise ValueError("qa_config")
+                  reports=[]
+                  if tests and not shutil.which("ffmpeg"):
+                      stage="decoder"
+                      for args in (["update","-qq"],["install","-y","-qq","--no-install-recommends","ffmpeg"]):
+                          subprocess.run(["sudo","-n","apt-get"]+args,env={"PATH":"/usr/bin:/bin","LANG":"C"},stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,check=True,timeout=45)
+                  stage="account"
+                  capacity=has_capacity(user,password) if tests or os.getenv("GITHUB_EVENT_NAME")!="schedule" else False
+                  for item in tests:
+                      slot=item["slot"]
+                      sid=str(item["id"])
+                      if slot not in (1,2,3) or not re.fullmatch("[0-9]{1,14}",sid): raise ValueError("target")
+                      frames=sound=0
+                      if capacity:
+                          try:
+                              if has_capacity(user,password):
+                                  sample=read_sample(user,password,sid)
+                                  frames,sound=grade(sample)
+                                  del sample
+                          except Exception: pass
+                      ok=frames>=4 and sound>=4
+                      reports.append({"slot":slot,"ok":ok,"frames":frames,"sound":sound})
+                      print("test",slot,"motion",frames>=4,"audio",sound>=4,"pass",ok,flush=True)
+                  stage="publish"
+                  result=post(PATH,{"op":"finish","nonce":plan["challenge"],"results":reports},jwt)
+                  if not result["ok"] or result["accepted"]!=sum(x["ok"] for x in reports):raise ValueError("state")
+                  print("Service QA complete; passed =",result["accepted"],flush=True)
+              except Exception:
+                  print("QA stopped at",stage,"without exposing client data",flush=True)
+                  return 1
+              return 0
+          if __name__=="__main__":sys.exit(run_suite())
