@@ -59,12 +59,37 @@ jobs:
            import unicodedata
            def norm(s):return re.sub('[^a-z0-9]+',' ',unicodedata.normalize('NFKD',str(s)).encode('ascii','ignore').decode().lower()).strip()
            found=[]
-           for x in rows:
-            if not isinstance(x,dict):continue
-            name=norm(x.get("name",""))
-            if re.search(r'\b(puebla|pueblo|televisa|wltv|univision (23|miami)|meridiano tv|canal 4)\b',name):
-             emit(stage="candidate",name=name[:85],category=str(x.get("category_id",""))[:10],sid=str(x.get("stream_id",""))[:12])
-             if re.search(r'\btelevisa (puebla|pueblo)\b',name):found.append(x)
+           def searchlist(rows,label):
+            from collections import Counter
+            def provider(x):
+             key=norm(x.get("_server",""))
+             return key if key in ("ccf","david","digital","superxlatino") else "other" if key else "unspecified"
+            emit(stage=label,size=len(rows),sources=dict(Counter(provider(x) for x in rows if isinstance(x,dict))))
+            for x in rows:
+             if not isinstance(x,dict):continue
+             name=norm(x.get("name",""))
+             tag=norm(str(x.get("epg_channel_id") or "")[:120])
+             if re.search(r'puebl|xhp\b|xhp[t-]|canal cuatro|canal 4\b|televisa|\bmex (4|cuatro|n plus|n mas)\b|univision miami|meridiano tv',name+' '+tag):
+              emit(stage=label,name=name[:90],source=provider(x),sid=str(x.get("stream_id",""))[:12])
+              if label=="xtream" and re.search(r'\b(?:televisa (?:puebla|pueblo)|xhp tdt)\b',name+' '+tag):found.append(x)
+           searchlist(rows,"xtream")
+           def app(data):
+            c=http.client.HTTPSConnection(HOST,timeout=24)
+            try:
+             c.request("POST","/",body=json.dumps(data),headers={"Content-Type":"application/json","User-Agent":UA,"Accept-Encoding":"identity"})
+             r=c.getresponse()
+             if r.status!=200:emit(stage="app_http",status=r.status);return {}
+             return json.loads(r.read(32000001))
+            finally:c.close()
+           token=None
+           try:
+            token=app(dict(op="auth",username=USER,password=PASS)).get("access_token")
+            if token:
+             live=app(dict(op="live",access_token=token))
+             if isinstance(live,list):searchlist(live,"app")
+           finally:
+            if token:app(dict(op="logout",access_token=token))
+
            emit(stage="catalog",matches=len(found),total=len(rows))
            if len(found)!=1: raise ValueError("channel_absent_or_ambiguous")
            check_slot("preflight")
