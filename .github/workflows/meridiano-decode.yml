@@ -78,6 +78,19 @@ jobs:
                hls=txt.startswith("#EXTM3U")
                emit(stage="manifest",hls=hls,finite=hls and bool(re.search(r"^#EXT-X-ENDLIST\s*$",txt,re.M)),master=hls and "#EXT-X-STREAM-INF:" in txt,segments=len(re.findall(r"^#EXTINF:",txt,re.M)) if hls else 0,oversize=len(b)>262144)
              finally:c.close()
+             if r.status==200 and hls and "#EXT-X-STREAM-INF:" in txt:
+              lines=[x.strip() for x in txt.splitlines() if x.strip() and not x.startswith("#")]
+              if lines:
+               child=urllib.parse.urlsplit(urllib.parse.urljoin("https://"+HOST+path,lines[0]))
+               if child.scheme=="https" and child.hostname==HOST and child.port in (None,443) and child.username is None and child.password is None:
+                c2,r2=request(urllib.parse.urlunsplit(("", "", child.path,child.query,"")),timeout=25)
+                try:
+                 emit(stage="child_http",status=r2.status)
+                 if r2.status==200:
+                  b2=r2.read(262145);t2=b2.decode("utf8","replace")
+                  emit(stage="child",hls=t2.startswith("#EXTM3U"),finite=bool(re.search(r"^#EXT-X-ENDLIST\s*$",t2,re.M)),segments=len(re.findall(r"^#EXTINF:",t2,re.M)),unsupported=bool(re.search(r"^#EXT-X-(?:STREAM-INF|I-FRAME-STREAM-INF|MEDIA:|MAP|KEY|SESSION-KEY|BYTERANGE|DISCONTINUITY|PART|GAP|SKIP)",t2,re.M)),oversize=len(b2)>262144)
+                finally:c2.close()
+               else:emit(stage="child_skipped",reason="outside_dns_origin")
             else:emit(stage="manifest_skipped",reason="no_safe_test_slot_or_format")
            emit(stage="done",read_only_catalog=True,manifest_probe=True)
           except Exception as e:emit(stage="end",reason=type(e).__name__)
