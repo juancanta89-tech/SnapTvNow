@@ -1,4 +1,4 @@
-name: VOD resume capability - read only
+name: VOD HLS child format check
 on:
   push:
     branches: [diagnostics/puebla-20261222]
@@ -66,6 +66,7 @@ jobs:
             check=api()
             ui=check.get("user_info",{}) if isinstance(check,dict) else {}
             used,limit=str(ui.get("active_cons","")),str(ui.get("max_connections",""))
+            emit(stage="headroom",active=int(used) if used.isdigit() else None,limit=int(limit) if limit.isdigit() else None,eligible=len(valid))
             if valid and used.isdigit() and limit.isdigit() and int(limit)-int(used)>=2:
              sid=str(valid[0]["id"])
              path="/series/"+urllib.parse.quote(USER,safe="")+"/"+urllib.parse.quote(PASS,safe="")+"/"+sid+".m3u8"
