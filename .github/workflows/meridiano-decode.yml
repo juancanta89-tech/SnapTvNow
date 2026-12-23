@@ -53,7 +53,7 @@ jobs:
            if int(used)>=int(limit): raise ValueError("qa_guard")
           try:
            if not PASS: raise ValueError("qa_unconfigured")
-           time.sleep(max(0,min(68,1798000338-time.time())))
+           time.sleep(max(0,min(68,1798000205-time.time())))
            check_slot("account")
 
            rows=api("get_live_streams")
@@ -62,6 +62,7 @@ jobs:
            cats=api("get_live_categories")
            mx=[str(x.get("category_id")) for x in cats if re.sub("[^a-z]+"," ",unicodedata.normalize("NFD",x.get("category_name","").casefold()).encode("ascii","ignore").decode()).strip() in ("mexico","canales mexico")]
            mer=[x for x in rows if str(x.get("stream_id"))=="59240" and x.get("name","").strip().casefold()=="meridiano tv"]
+           emit(stage="check_mer",ids=[str(x.get("stream_id")) for x in rows if "meridiano" in str(x.get("name")).casefold()][:4],old_id=sum(str(x.get("stream_id"))=="59240" for x in rows),puebla=[str(x.get("stream_id")) for x in rows if x.get("name")=="Televisa Puebla"])
            found=[x for x in rows if x.get("name","").strip().casefold()=="televisa puebla"]
            emit(stage="folders",mexico=len(mx),in_mexico=sum(str(x.get("category_id")) in mx for x in found),meridiano=len(mer),distinct=all(str(x.get("stream_id"))!="59240" for x in found))
            if len(found)==1:
