@@ -52,7 +52,7 @@ jobs:
            if int(used)>=int(limit): raise ValueError("qa_guard")
           try:
            if not PASS: raise ValueError("qa_unconfigured")
-           time.sleep(max(0,min(68,1797999459-time.time())))
+           time.sleep(max(0,min(68,1797999646-time.time())))
            check_slot("account")
 
            rows=api("get_live_streams")
@@ -62,7 +62,7 @@ jobs:
            if len(found)!=1: raise ValueError("channel_absent_or_ambiguous")
            for role in ("L","A"):
             if time.time()>=1797999934:raise ValueError("expired")
-            UA="SNAPTVNOW-Puebla-Idle4-"+role+" "+os.getenv("GITHUB_RUN_ID","local")+"-"+os.getenv("GITHUB_RUN_ATTEMPT","0")
+            UA="SNAPTVNOW-Puebla-Idle5-"+role+" "+os.getenv("GITHUB_RUN_ID","local")+"-"+os.getenv("GITHUB_RUN_ATTEMPT","0")
             emit(stage="route",route=role)
             check_slot("preflight")
             x=found[-1];sid=str(x.get("stream_id",""))
