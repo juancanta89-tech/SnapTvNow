@@ -1,7 +1,7 @@
-name: Decode restored Meridiano video and audio
+name: Check Puebla through the service QA line
 on:
   push:
-    branches: [diagnostics/meridiano-start-20261211]
+    branches: [diagnostics/puebla-20261222]
     paths: [.github/workflows/meridiano-decode.yml]
 concurrency:
   group: meridiano-qa-single-stream
@@ -56,8 +56,16 @@ jobs:
 
            rows=api("get_live_streams")
            if not isinstance(rows,list):raise ValueError("catalog_invalid")
-           found=[x for x in rows if isinstance(x,dict) and str(x.get("stream_id",""))=="59240" and str(x.get("name","")).strip().casefold()=="meridiano tv"]
-           emit(stage="catalog",matches=len(found))
+           import unicodedata
+           def norm(s):return re.sub('[^a-z0-9]+',' ',unicodedata.normalize('NFKD',str(s)).encode('ascii','ignore').decode().lower()).strip()
+           found=[]
+           for x in rows:
+            if not isinstance(x,dict):continue
+            name=norm(x.get("name",""))
+            if re.search(r'\b(puebla|pueblo|televisa|wltv|univision (23|miami)|meridiano tv|canal 4)\b',name):
+             emit(stage="candidate",name=name[:85],category=str(x.get("category_id",""))[:10],sid=str(x.get("stream_id",""))[:12])
+             if re.search(r'\btelevisa (puebla|pueblo)\b',name):found.append(x)
+           emit(stage="catalog",matches=len(found),total=len(rows))
            if len(found)!=1: raise ValueError("channel_absent_or_ambiguous")
            check_slot("preflight")
            x=found[-1];sid=str(x.get("stream_id",""))
