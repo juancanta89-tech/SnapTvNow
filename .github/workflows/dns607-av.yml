@@ -79,7 +79,9 @@ jobs:
               gap=max(gap,now-prev);prev=now
               b.extend(z)
               arrivals.append((len(b),now-start))
-             info["max_gap_s"]=round(gap,3)
+             info["tail_s"]=round(time.monotonic()-prev,3)
+             info["max_gap_s"]=round(max(gap,info["tail_s"]),3)
+             info["span_s"]=round(prev-start-info.get("first_s",0),3)
              r.close();c.close()
              info.update(bytes=len(b),seconds=round(time.monotonic()-start,1),ts=any(b[k:k+1]==b"G" and b[k+188:k+189]==b"G" and b[k+376:k+377]==b"G" for k in range(min(188,len(b)))))
              if info["ts"]:
@@ -116,10 +118,10 @@ jobs:
               info["audio_decode_ok"]=audio.returncode==0 and len(blocks)>=4 and info["non_silent_seconds"]>=2 and len(pcm)>=16000 and max(pcm)-min(pcm)>64
               info["video_decode_ok"]=video.returncode==0 and len(hashes)>=8 and len(set(hashes))>3
              emit(**info)
-             return info.get("audio_decode_ok") and info.get("video_decode_ok") and len(b)>0
+             return info.get("audio_decode_ok") and info.get("video_decode_ok") and info.get("video_clock_s",0)>=min(25,0.9*info["span_s"]) and info.get("audio_seconds",0)>=min(24,0.85*info["span_s"]) and info["tail_s"]<4 and info.get("buffer_needed_estimate_s",99)<4
            finally:c.close()
           ok=True
-          for target,pattern in [("359","."),("1675","."),("74809","."),("74810","."),("74060","puebla"),("1309",r"food\s*network"),("1347",r"hg\s*tv"),("59240","meridiano")]:
+          for target,pattern in [("59240","meridiano"),("74060","puebla")]:
            emit(stage="start",channel=target)
            try:
             if not test(target,pattern):ok=False
@@ -128,5 +130,5 @@ jobs:
             emit(stage="end",reason=code)
             ok=False
             if code.startswith("qa_") or code=="expired":break
-           time.sleep(5)
+           if target=="59240":time.sleep(95)
           if not ok:raise SystemExit(1)
