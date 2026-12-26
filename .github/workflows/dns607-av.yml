@@ -10,7 +10,7 @@ permissions: {}
 jobs:
   check:
     runs-on: ubuntu-24.04
-    timeout-minutes: 7
+    timeout-minutes: 10
     steps:
       - name: Prepare local media inspector
         run: |
@@ -69,7 +69,7 @@ jobs:
             info={"stage":"play","http":r.status,"headers_s":round(time.monotonic()-start,1)}
             if r.status!=200 or r.getheader("X-SMN-Live-Fallback"):emit(**info,fallback=bool(r.getheader("X-SMN-Live-Fallback")));return False
             else:
-             b=bytearray();prev=time.monotonic();end=prev+35;gap=0
+             arrivals=[];b=bytearray();prev=time.monotonic();end=prev+35;gap=0
              while time.monotonic()<end and len(b)<24000000:
               z=r.read1(65536)
               if not z:break
@@ -77,6 +77,7 @@ jobs:
               if not b:info["first_s"]=round(now-start,3)
               gap=max(gap,now-prev);prev=now
               b.extend(z)
+              arrivals.append((len(b),now-start))
              info["max_gap_s"]=round(gap,3)
              r.close();c.close()
              info.update(bytes=len(b),seconds=round(time.monotonic()-start,1),ts=any(b[k:k+1]==b"G" and b[k+188:k+189]==b"G" and b[k+376:k+377]==b"G" for k in range(min(188,len(b)))))
@@ -87,21 +88,37 @@ jobs:
                info["streams"]=[{k:v for k,v in s.items() if k in ("codec_name","codec_type","width","height")} for s in streams]
               except:info["streams"]=[]
              if info.get("ts"):
-              video=subprocess.run(["ffmpeg","-hide_banner","-loglevel","error","-protocol_whitelist","pipe","-f","mpegts","-i","pipe:0","-map","0:v:0","-an","-frames:v","4","-f","framehash","pipe:1"],input=b,capture_output=True,timeout=25)
+              video=subprocess.run(["ffmpeg","-hide_banner","-loglevel","error","-protocol_whitelist","pipe","-f","mpegts","-i","pipe:0","-map","0:v:0","-an","-vf","fps=2,scale=128:72","-f","framehash","pipe:1"],input=b,capture_output=True,timeout=25)
               hashes=[line.split(",")[-1].strip() for line in video.stdout.decode("ascii","ignore").splitlines() if line and not line.startswith("#") and "," in line]
               info["decoded_video_frames"]=len(hashes)
               info["different_video_frames"]=len(set(hashes))
-              audio=subprocess.run(["ffmpeg","-hide_banner","-loglevel","error","-protocol_whitelist","pipe","-f","mpegts","-i","pipe:0","-map","0:a:0","-vn","-t","3","-f","s16le","pipe:1"],input=b,capture_output=True,timeout=25)
+              audio=subprocess.run(["ffmpeg","-hide_banner","-loglevel","error","-protocol_whitelist","pipe","-f","mpegts","-i","pipe:0","-map","0:a:0","-vn","-ac","1","-ar","16000","-f","s16le","pipe:1"],input=b,capture_output=True,timeout=25)
               info["decoded_audio_bytes"]=len(audio.stdout)
               import array
               pcm=array.array("h",audio.stdout)
-              info["audio_decode_ok"]=audio.returncode==0 and len(pcm)>=16000 and max(pcm)-min(pcm)>64
-              info["video_decode_ok"]=video.returncode==0 and len(hashes)>=4 and len(set(hashes))>1
+              blocks=[pcm[i:i+16000] for i in range(0,len(pcm)-15999,16000)]
+              info["audio_seconds"]=len(blocks)
+              info["non_silent_seconds"]=sum(max(z)-min(z)>64 for z in blocks)
+              import bisect
+              probe=subprocess.run(["ffprobe","-loglevel","error","-protocol_whitelist","pipe","-f","mpegts","-select_streams","v:0","-show_packets","-show_entries","packet=pos,dts_time","-of","json","pipe:0"],input=b,capture_output=True,timeout=30)
+              marks=[]
+              for packet in json.loads(probe.stdout or b"{}").get("packets",[]):
+               try:
+                idx=bisect.bisect_right(arrivals,(int(packet["pos"]),float("inf")))
+                marks.append((float(packet["dts_time"]),arrivals[idx][1]))
+               except (IndexError,KeyError,TypeError,ValueError):pass
+              if len(marks)>1:
+               times=[x[0] for x in marks]
+               info["video_clock_s"]=round(times[-1]-times[0],2)
+               info["max_dts_gap_s"]=round(max(abs(t-u) for t,u in zip(times[1:],times)),3)
+               info["buffer_needed_estimate_s"]=round(max(w-marks[0][1]-(t-times[0]) for t,w in marks),3)
+              info["audio_decode_ok"]=audio.returncode==0 and len(blocks)>=4 and info["non_silent_seconds"]>=2 and len(pcm)>=16000 and max(pcm)-min(pcm)>64
+              info["video_decode_ok"]=video.returncode==0 and len(hashes)>=8 and len(set(hashes))>3
              emit(**info)
              return info.get("audio_decode_ok") and info.get("video_decode_ok") and len(b)>0
            finally:c.close()
           ok=True
-          for target,pattern in [("59240","meridiano"),("74060","puebla"),("1309",r"food\s*network"),("1347",r"hg\s*tv")]:
+          for target,pattern in [("74060","puebla"),("1309",r"food\s*network"),("1347",r"hg\s*tv"),("59240","meridiano")]:
            emit(stage="start",channel=target)
            try:
             if not test(target,pattern):ok=False
