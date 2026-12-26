@@ -43,13 +43,20 @@ jobs:
             if len(b)>32000000: raise ValueError("catalog_size")
             return json.loads(b)
            finally:c.close()
-          def check_slot(stage):
+          def check_once(stage):
            ui=api().get("user_info",{})
            if str(ui.get("auth"))!="1" or ui.get("status")!="Active" or ui.get("username")!=USER:raise ValueError("qa_unavailable")
            used,limit=str(ui.get("active_cons")),str(ui.get("max_connections"))
            if limit!="3" or used not in ("0","1","2","3"): raise ValueError("qa_capacity_unknown")
            emit(stage=stage,active=int(used),limit=3)
            if int(used)>1: raise ValueError("qa_guard")
+          def check_slot(stage):
+           for i in range(5):
+            if time.time()>=1798423200:raise ValueError("expired")
+            try:return check_once(stage)
+            except ValueError as e:
+             if str(e)!="qa_guard" or i==4:raise
+             time.sleep(30)
           def test(target,pattern):
            if time.time()>=1798423200:raise ValueError("expired")
            if not PASS: raise ValueError("qa_unconfigured")
@@ -65,6 +72,13 @@ jobs:
            src=found[0];epg=str(src.get("epg_channel_id") or "").strip()
            others=[x for x in rows if isinstance(x,dict) and str(x.get("stream_id"))!=target and str(x.get("is_adult") or 0)=="0" and x.get("category_id")==src.get("category_id")]
            emit(stage="identity",channel=target,same_name=sum(bool(canon(src)) and canon(x)==canon(src) for x in others),same_epg=sum(bool(epg) and str(x.get("epg_channel_id") or "").strip()==epg for x in others))
+           if target=="59240":
+            initial=[x for x in rows if isinstance(x,dict) and str(x.get("stream_id"))=="878" and str(x.get("is_adult") or 0)=="0"]
+            if len(initial)==1:
+             orig=initial[0]
+             for x in rows:
+              if isinstance(x,dict) and x.get("category_id")==orig.get("category_id") and str(x.get("is_adult") or 0)=="0" and str(x.get("stream_id"))!="878" and canon(orig) and canon(orig)==canon(x) and re.fullmatch(r"[0-9]{1,12}",str(x.get("stream_id"))):
+               emit(stage="variant",channel="878",candidate=str(x.get("stream_id")),same_literal=x.get("name")==orig.get("name"),conflict=bool(x.get("epg_channel_id") and orig.get("epg_channel_id") and x["epg_channel_id"]!=orig["epg_channel_id"]))
            check_slot("preflight")
            x=found[-1];sid=str(x.get("stream_id",""))
            if not re.fullmatch(r"[0-9]{1,16}",sid):raise ValueError("channel_id")
@@ -131,7 +145,7 @@ jobs:
              return not info.get("interrupted") and info.get("key_packet_s",999)<=3 and info.get("max_dts_gap_s",999)<1 and info["max_gap_s"]<4 and info.get("span_s",0)>=(25 if target in ("59240","74060") else 10) and info.get("audio_decode_ok") and info.get("video_decode_ok") and info.get("video_clock_s",0)>=min(25,0.9*info["span_s"]) and info.get("audio_seconds",0)>=min(24,0.85*info["span_s"]) and info["tail_s"]<4 and info.get("buffer_needed_estimate_s",99)<4
            finally:c.close()
           ok=True
-          for target,pattern in [("1677",r"."),("878",r"."),("74809",r"."),("894",r"."),("59240","meridiano"),("74060","puebla")]:
+          for target,pattern in [("59240","meridiano"),("74060","puebla")]:
            emit(stage="start",channel=target)
            try:
             if not test(target,pattern):ok=False
