@@ -1,0 +1,114 @@
+name: DNS 607 bounded A/V diagnostics
+on:
+  push:
+    branches: [diagnostics/dns607-av-20261225]
+    paths: [.github/workflows/dns607-av.yml]
+concurrency:
+  group: meridiano-qa-single-stream
+  cancel-in-progress: false
+permissions: {}
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 7
+    steps:
+      - name: Prepare local media inspector
+        run: |
+          if ! command -v ffprobe >/dev/null; then
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq --no-install-recommends ffmpeg >/dev/null
+          fi
+      - name: Read and play the requested channel with the service QA line
+        env:
+          QA_PASSWORD: ${{ secrets.DIEGUITO2026_PASSWORD }}
+        shell: python
+        run: |
+          import http.client,json,os,re,time,subprocess,urllib.parse
+          HOST="api.snaptvnow.com"
+          USER="dieguito2026"
+          PASS=os.environ.get("QA_PASSWORD","")
+          UA="SNAPTVNOW-Operations-Channel-Check/1.1 "+os.getenv("GITHUB_RUN_ID","local")+"-"+os.getenv("GITHUB_RUN_ATTEMPT","0")
+          def emit(**x): print(json.dumps(x),flush=True)
+          def request(path,fields=None,timeout=25):
+           c=http.client.HTTPSConnection(HOST,timeout=timeout)
+           try:
+            c.request("POST" if fields is not None else "GET",path,body=urllib.parse.urlencode(fields) if fields is not None else None,headers={"Content-Type":"application/x-www-form-urlencoded","User-Agent":UA,"Accept-Encoding":"identity"})
+            return c,c.getresponse()
+           except: c.close();raise
+          def api(action=""):
+           c,r=request("/player_api.php",{"username":USER,"password":PASS,"action":action})
+           try:
+            if r.status!=200: emit(stage="catalog",http=r.status);raise ValueError("api_failed")
+            b=r.read(32000001)
+            if len(b)>32000000: raise ValueError("catalog_size")
+            return json.loads(b)
+           finally:c.close()
+          def check_slot(stage):
+           ui=api().get("user_info",{})
+           if str(ui.get("auth"))!="1" or ui.get("status")!="Active" or ui.get("username")!=USER:raise ValueError("qa_unavailable")
+           used,limit=str(ui.get("active_cons")),str(ui.get("max_connections"))
+           if limit!="3" or used not in ("0","1","2","3"): raise ValueError("qa_capacity_unknown")
+           emit(stage=stage,active=int(used),limit=3)
+           if int(used)>1: raise ValueError("qa_guard")
+          def test(target,pattern):
+           if time.time()>=1798423200:raise ValueError("expired")
+           if not PASS: raise ValueError("qa_unconfigured")
+           check_slot("account")
+
+           rows=api("get_live_streams")
+           if not isinstance(rows,list):raise ValueError("catalog_invalid")
+           found=[x for x in rows if isinstance(x,dict) and str(x.get("stream_id",""))==target and re.search(pattern,str(x.get("name","")),re.I)]
+           emit(stage="catalog",matches=len(found))
+           if len(found)!=1: raise ValueError("channel_absent_or_ambiguous")
+           check_slot("preflight")
+           x=found[-1];sid=str(x.get("stream_id",""))
+           if not re.fullmatch(r"[0-9]{1,16}",sid):raise ValueError("channel_id")
+           path="/live/"+USER+"/"+urllib.parse.quote(PASS,safe="")+"/"+sid+".ts"
+           start=time.monotonic();c,r=request(path,timeout=45)
+           try:
+            info={"stage":"play","http":r.status,"headers_s":round(time.monotonic()-start,1)}
+            if r.status!=200 or r.getheader("X-SMN-Live-Fallback"):emit(**info,fallback=bool(r.getheader("X-SMN-Live-Fallback")));return False
+            else:
+             b=bytearray();prev=time.monotonic();end=prev+35;gap=0
+             while time.monotonic()<end and len(b)<24000000:
+              z=r.read1(65536)
+              if not z:break
+              now=time.monotonic()
+              if not b:info["first_s"]=round(now-start,3)
+              gap=max(gap,now-prev);prev=now
+              b.extend(z)
+             info["max_gap_s"]=round(gap,3)
+             r.close();c.close()
+             info.update(bytes=len(b),seconds=round(time.monotonic()-start,1),ts=any(b[k:k+1]==b"G" and b[k+188:k+189]==b"G" and b[k+376:k+377]==b"G" for k in range(min(188,len(b)))))
+             if info["ts"]:
+              p=subprocess.run(["ffprobe","-v","fatal","-protocol_whitelist","pipe","-f","mpegts","-i","pipe:0","-show_entries","stream=codec_name,codec_type,width,height","-of","json"],input=b,capture_output=True,timeout=25)
+              try:
+               streams=json.loads(p.stdout).get("streams",[])
+               info["streams"]=[{k:v for k,v in s.items() if k in ("codec_name","codec_type","width","height")} for s in streams]
+              except:info["streams"]=[]
+             if info.get("ts"):
+              video=subprocess.run(["ffmpeg","-hide_banner","-loglevel","error","-protocol_whitelist","pipe","-f","mpegts","-i","pipe:0","-map","0:v:0","-an","-frames:v","4","-f","framehash","pipe:1"],input=b,capture_output=True,timeout=25)
+              hashes=[line.split(",")[-1].strip() for line in video.stdout.decode("ascii","ignore").splitlines() if line and not line.startswith("#") and "," in line]
+              info["decoded_video_frames"]=len(hashes)
+              info["different_video_frames"]=len(set(hashes))
+              audio=subprocess.run(["ffmpeg","-hide_banner","-loglevel","error","-protocol_whitelist","pipe","-f","mpegts","-i","pipe:0","-map","0:a:0","-vn","-t","3","-f","s16le","pipe:1"],input=b,capture_output=True,timeout=25)
+              info["decoded_audio_bytes"]=len(audio.stdout)
+              import array
+              pcm=array.array("h",audio.stdout)
+              info["audio_decode_ok"]=audio.returncode==0 and len(pcm)>=16000 and max(pcm)-min(pcm)>64
+              info["video_decode_ok"]=video.returncode==0 and len(hashes)>=4 and len(set(hashes))>1
+             emit(**info)
+             return info.get("audio_decode_ok") and info.get("video_decode_ok") and len(b)>0
+           finally:c.close()
+          ok=True
+          for target,pattern in [("59240","meridiano"),("74060","puebla"),("1309",r"food\s*network"),("1347",r"hg\s*tv")]:
+           emit(stage="start",channel=target)
+           try:
+            if not test(target,pattern):ok=False
+           except Exception as e:
+            code=str(e) if isinstance(e,ValueError) and re.fullmatch(r"[a-z_]{1,40}",str(e)) else type(e).__name__
+            emit(stage="end",reason=code)
+            ok=False
+            if code.startswith("qa_") or code=="expired":break
+           time.sleep(4)
+          if not ok:raise SystemExit(1)
