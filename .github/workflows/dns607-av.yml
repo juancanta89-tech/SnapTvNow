@@ -1,4 +1,4 @@
-name: DNS 607 bounded A/V diagnostics
+name: Live recovery and continuity diagnostics
 on:
   push:
     branches: [diagnostics/dns607-av-20261225]
@@ -60,6 +60,11 @@ jobs:
            found=[x for x in rows if isinstance(x,dict) and str(x.get("stream_id",""))==target and re.search(pattern,str(x.get("name","")),re.I)]
            emit(stage="catalog",matches=len(found))
            if len(found)!=1: raise ValueError("channel_absent_or_ambiguous")
+           row=found[0]
+           if str(row.get("is_adult") or 0)!="0" or row.get("stream_type","live")!="live":raise ValueError("skip_non_live")
+           def label(x):return re.sub(r"(\s*\((L|M|TV|W|SD|HD|FHD|UHD|4K|720|1080|2160)\))+\s*$","",str(x.get("name","")),flags=re.I).strip().casefold()
+           same=[x for x in rows if isinstance(x,dict) and label(x)==label(row) and x.get("category_id")==row.get("category_id") and str(x.get("is_adult") or 0)=="0"]
+           emit(stage="alternatives",matching=len(same)-1)
            check_slot("preflight")
            x=found[-1];sid=str(x.get("stream_id",""))
            if not re.fullmatch(r"[0-9]{1,16}",sid):raise ValueError("channel_id")
@@ -69,7 +74,7 @@ jobs:
             info={"stage":"play","http":r.status,"headers_s":round(time.monotonic()-start,1)}
             if r.status!=200 or r.getheader("X-SMN-Live-Fallback"):emit(**info,fallback=bool(r.getheader("X-SMN-Live-Fallback")));return False
             else:
-             arrivals=[];b=bytearray();prev=time.monotonic();end=prev+35;gap=0
+             arrivals=[];b=bytearray();prev=time.monotonic();end=prev+12;gap=0
              while time.monotonic()<end and len(b)<24000000:
               z=r.read1(65536)
               if not z:break
@@ -118,7 +123,7 @@ jobs:
              return info.get("audio_decode_ok") and info.get("video_decode_ok") and len(b)>0
            finally:c.close()
           ok=True
-          for target,pattern in [("74060","puebla"),("1309",r"food\s*network"),("1347",r"hg\s*tv"),("59240","meridiano")]:
+          for target,pattern in [("359","."),("74809","."),("74810","."),("1675",".")]:
            emit(stage="start",channel=target)
            try:
             if not test(target,pattern):ok=False
