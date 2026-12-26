@@ -70,7 +70,7 @@ jobs:
             info={"stage":"play","http":r.status,"headers_s":round(time.monotonic()-start,1)}
             if r.status!=200 or r.getheader("X-SMN-Live-Fallback"):emit(**info,fallback=bool(r.getheader("X-SMN-Live-Fallback")));return False
             else:
-             arrivals=[];b=bytearray();prev=time.monotonic();end=prev+(12 if target in ("359","1675","74809","74810") else 35);gap=0
+             arrivals=[];b=bytearray();prev=time.monotonic();end=prev+(12 if target in ("894","895","74809","74810") else 35);gap=0
              while time.monotonic()<end and len(b)<24000000:
               try:z=r.read1(65536)
               except (OSError,http.client.IncompleteRead):
@@ -124,10 +124,10 @@ jobs:
               info["audio_decode_ok"]=audio.returncode==0 and len(blocks)>=4 and info["non_silent_seconds"]>=2 and len(pcm)>=16000 and max(pcm)-min(pcm)>64
               info["video_decode_ok"]=video.returncode==0 and len(hashes)>=8 and len(set(hashes))>3
              emit(**info)
-             return not info.get("interrupted") and info.get("key_packet_s",999)<=3 and info.get("max_dts_gap_s",999)<1 and info["max_gap_s"]<4 and info.get("span_s",0)>=25 and info.get("audio_decode_ok") and info.get("video_decode_ok") and info.get("video_clock_s",0)>=min(25,0.9*info["span_s"]) and info.get("audio_seconds",0)>=min(24,0.85*info["span_s"]) and info["tail_s"]<4 and info.get("buffer_needed_estimate_s",99)<4
+             return not info.get("interrupted") and info.get("key_packet_s",999)<=3 and info.get("max_dts_gap_s",999)<1 and info["max_gap_s"]<4 and info.get("span_s",0)>=(25 if target in ("59240","74060") else 10) and info.get("audio_decode_ok") and info.get("video_decode_ok") and info.get("video_clock_s",0)>=min(25,0.9*info["span_s"]) and info.get("audio_seconds",0)>=min(24,0.85*info["span_s"]) and info["tail_s"]<4 and info.get("buffer_needed_estimate_s",99)<4
            finally:c.close()
           ok=True
-          for target,pattern in [("59240","meridiano"),("74060","puebla")]:
+          for target,pattern in [("74809",r"."),("74810",r"."),("894",r"."),("895",r"."),("59240","meridiano"),("74060","puebla")]:
            emit(stage="start",channel=target)
            try:
             if not test(target,pattern):ok=False
@@ -136,5 +136,5 @@ jobs:
             emit(stage="end",reason=code)
             ok=False
             if code.startswith("qa_") or code=="expired":break
-           if target=="59240":time.sleep(95)
+           if target!="74060":time.sleep(95 if target=="59240" else 3)
           if not ok:raise SystemExit(1)
