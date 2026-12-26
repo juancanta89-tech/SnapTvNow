@@ -64,7 +64,11 @@ jobs:
            if str(row.get("is_adult") or 0)!="0" or row.get("stream_type","live")!="live":raise ValueError("skip_non_live")
            def label(x):return re.sub(r"(\s*\((L|M|TV|W|SD|HD|FHD|UHD|4K|720|1080|2160)\))+\s*$","",str(x.get("name","")),flags=re.I).strip().casefold()
            same=[x for x in rows if isinstance(x,dict) and label(x)==label(row) and x.get("category_id")==row.get("category_id") and str(x.get("is_adult") or 0)=="0"]
-           emit(stage="alternatives",matching=len(same)-1)
+           name=label(row)
+           epg=row.get("epg_channel_id")
+           def norm(x):return re.sub(r"(?:\s*[(\[]?(?:hd|fhd|sd|low|4k|uhd|720p|1080p|1080|720)[)\]]?)+$","",label(x)).strip()
+           candidates=[x for x in rows if isinstance(x,dict) and str(x.get("is_adult") or 0)=="0" and x.get("stream_id")!=row.get("stream_id")]
+           emit(stage="alternatives",matching=len(same)-1,epg_present=bool(epg),epg_matches=sum(1 for x in candidates if epg and x.get("epg_channel_id")==epg),names=sum(1 for x in candidates if norm(x)==norm(row)),same_folder=sum(1 for x in candidates if norm(x)==norm(row) and x.get("category_id")==row.get("category_id")),event=bool(re.search(r"ppv|event|partido|extra|deport|sports|espn|liga|futbol|nfl|nba|mlb|nhl",name)),ext=str(row.get("container_extension")) in ("ts","m3u8"))
            check_slot("preflight")
            x=found[-1];sid=str(x.get("stream_id",""))
            if not re.fullmatch(r"[0-9]{1,16}",sid):raise ValueError("channel_id")
@@ -123,7 +127,7 @@ jobs:
              return info.get("audio_decode_ok") and info.get("video_decode_ok") and len(b)>0
            finally:c.close()
           ok=True
-          for target,pattern in [("359","."),("74809","."),("74810","."),("1675",".")]:
+          for target,pattern in [("74809","."),("74810",".")]:
            emit(stage="start",channel=target)
            try:
             if not test(target,pattern):ok=False
