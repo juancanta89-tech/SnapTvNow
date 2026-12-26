@@ -61,6 +61,10 @@ jobs:
            emit(stage="catalog",matches=len(found))
            if len(found)!=1: raise ValueError("channel_absent_or_ambiguous")
            if str(found[0].get("is_adult") or 0)!="0" or found[0].get("stream_type","live")!="live":raise ValueError("skip_non_live")
+           def canon(x):return re.sub(r"(?:[\s()\-|]+(?:4k|uhd|hd|fhd|sd|720p|1080p)\)*)+$","",str(x.get("name") or "").lower().strip())
+           src=found[0];epg=str(src.get("epg_channel_id") or "").strip()
+           others=[x for x in rows if isinstance(x,dict) and str(x.get("stream_id"))!=target and str(x.get("is_adult") or 0)=="0" and x.get("category_id")==src.get("category_id")]
+           emit(stage="identity",channel=target,same_name=sum(bool(canon(src)) and canon(x)==canon(src) for x in others),same_epg=sum(bool(epg) and str(x.get("epg_channel_id") or "").strip()==epg for x in others))
            check_slot("preflight")
            x=found[-1];sid=str(x.get("stream_id",""))
            if not re.fullmatch(r"[0-9]{1,16}",sid):raise ValueError("channel_id")
@@ -70,7 +74,7 @@ jobs:
             info={"stage":"play","http":r.status,"headers_s":round(time.monotonic()-start,1)}
             if r.status!=200 or r.getheader("X-SMN-Live-Fallback"):emit(**info,fallback=bool(r.getheader("X-SMN-Live-Fallback")));return False
             else:
-             arrivals=[];b=bytearray();prev=time.monotonic();end=prev+(12 if target in ("894","895","74809","74810") else 35);gap=0
+             arrivals=[];b=bytearray();prev=time.monotonic();end=prev+(12 if target in ("894","878","74809","1677") else 35);gap=0
              while time.monotonic()<end and len(b)<24000000:
               try:z=r.read1(65536)
               except (OSError,http.client.IncompleteRead):
@@ -127,7 +131,7 @@ jobs:
              return not info.get("interrupted") and info.get("key_packet_s",999)<=3 and info.get("max_dts_gap_s",999)<1 and info["max_gap_s"]<4 and info.get("span_s",0)>=(25 if target in ("59240","74060") else 10) and info.get("audio_decode_ok") and info.get("video_decode_ok") and info.get("video_clock_s",0)>=min(25,0.9*info["span_s"]) and info.get("audio_seconds",0)>=min(24,0.85*info["span_s"]) and info["tail_s"]<4 and info.get("buffer_needed_estimate_s",99)<4
            finally:c.close()
           ok=True
-          for target,pattern in [("74809",r"."),("74810",r"."),("894",r"."),("895",r"."),("59240","meridiano"),("74060","puebla")]:
+          for target,pattern in [("1677",r"."),("878",r"."),("74809",r"."),("894",r"."),("59240","meridiano"),("74060","puebla")]:
            emit(stage="start",channel=target)
            try:
             if not test(target,pattern):ok=False
