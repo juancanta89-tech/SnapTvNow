@@ -1,7 +1,7 @@
-name: Live TV startup, source and continuity QA
+name: Bounded live channel audio and video check
 on:
   push:
-    branches: [diagnostics/dns607-av-20261225]
+    branches: [diagnostics/live-av-20261229]
     paths: [.github/workflows/dns607-av.yml]
 concurrency:
   group: meridiano-qa-single-stream
@@ -10,7 +10,7 @@ permissions: {}
 jobs:
   check:
     runs-on: ubuntu-24.04
-    timeout-minutes: 12
+    timeout-minutes: 18
     steps:
       - name: Prepare local media inspector
         run: |
@@ -52,13 +52,13 @@ jobs:
            if int(used)>1: raise ValueError("qa_guard")
           def check_slot(stage):
            for i in range(5):
-            if time.time()>=1798423200:raise ValueError("expired")
+            if time.time()>=1798588254:raise ValueError("expired")
             try:return check_once(stage)
             except ValueError as e:
              if str(e)!="qa_guard" or i==4:raise
              time.sleep(30)
           def test(target,pattern):
-           if time.time()>=1798423200:raise ValueError("expired")
+           if time.time()>=1798588254:raise ValueError("expired")
            if not PASS: raise ValueError("qa_unconfigured")
            check_slot("account")
 
@@ -68,24 +68,13 @@ jobs:
            emit(stage="catalog",matches=len(found))
            if len(found)!=1: raise ValueError("channel_absent_or_ambiguous")
            if str(found[0].get("is_adult") or 0)!="0" or found[0].get("stream_type","live")!="live":raise ValueError("skip_non_live")
-           def canon(x):return re.sub(r"(?:[\s()\-|]+(?:4k|uhd|hd|fhd|sd|720p|1080p)\)*)+$","",str(x.get("name") or "").lower().strip())
-           src=found[0];epg=str(src.get("epg_channel_id") or "").strip()
-           others=[x for x in rows if isinstance(x,dict) and str(x.get("stream_id"))!=target and str(x.get("is_adult") or 0)=="0" and x.get("category_id")==src.get("category_id")]
-           emit(stage="identity",channel=target,same_name=sum(bool(canon(src)) and canon(x)==canon(src) for x in others),same_epg=sum(bool(epg) and str(x.get("epg_channel_id") or "").strip()==epg for x in others))
-           if target=="59240":
-            initial=[x for x in rows if isinstance(x,dict) and str(x.get("stream_id"))=="878" and str(x.get("is_adult") or 0)=="0"]
-            if len(initial)==1:
-             orig=initial[0]
-             for x in rows:
-              if isinstance(x,dict) and x.get("category_id")==orig.get("category_id") and str(x.get("is_adult") or 0)=="0" and str(x.get("stream_id"))!="878" and canon(orig) and canon(orig)==canon(x) and re.fullmatch(r"[0-9]{1,12}",str(x.get("stream_id"))):
-               emit(stage="variant",channel="878",candidate=str(x.get("stream_id")),same_literal=x.get("name")==orig.get("name"),conflict=bool(x.get("epg_channel_id") and orig.get("epg_channel_id") and x["epg_channel_id"]!=orig["epg_channel_id"]))
            check_slot("preflight")
            x=found[-1];sid=str(x.get("stream_id",""))
            if not re.fullmatch(r"[0-9]{1,16}",sid):raise ValueError("channel_id")
            path="/live/"+USER+"/"+urllib.parse.quote(PASS,safe="")+"/"+sid+".ts"
-           start=time.monotonic();c,r=request(path,timeout=45)
+           start=time.monotonic();c,r=request(path,timeout=18)
            try:
-            info={"stage":"play","http":r.status,"headers_s":round(time.monotonic()-start,1)}
+            info={"channel":target,"stage":"play","http":r.status,"headers_s":round(time.monotonic()-start,1)}
             if r.status!=200 or r.getheader("X-SMN-Live-Fallback"):emit(**info,fallback=bool(r.getheader("X-SMN-Live-Fallback")));return False
             else:
              import threading,queue
@@ -105,7 +94,7 @@ jobs:
               while len(proc.stdout.read(144))==144:frames.append(time.monotonic()-start)
              w=threading.Thread(target=writer,daemon=True);v=threading.Thread(target=observe,daemon=True)
              w.start();v.start()
-             arrivals=[];b=bytearray();prev=time.monotonic();end=prev+(12 if target in ("894","878","74809","1677") else 35);gap=0
+             arrivals=[];b=bytearray();prev=time.monotonic();end=prev+11;gap=0
              while time.monotonic()<end and len(b)<24000000:
               try:z=r.read1(65536)
               except (OSError,http.client.IncompleteRead):
@@ -168,10 +157,11 @@ jobs:
               info["audio_decode_ok"]=audio.returncode==0 and len(blocks)>=4 and info["non_silent_seconds"]>=2 and len(pcm)>=16000 and max(pcm)-min(pcm)>64
               info["video_decode_ok"]=video.returncode==0 and len(hashes)>=8 and len(set(hashes))>3
              emit(**info)
-             return not info.get("interrupted") and info.get("first_frame_s",999)<=3 and info.get("frame_gap_s",999)<4 and info.get("frame_span_s",0)>=24 and info.get("key_packet_s",999)<=3 and info.get("max_dts_gap_s",999)<1 and info["max_gap_s"]<4 and info.get("span_s",0)>=(25 if target in ("59240","74060") else 10) and info.get("audio_decode_ok") and info.get("video_decode_ok") and info.get("video_clock_s",0)>=min(25,0.9*info["span_s"]) and info.get("audio_seconds",0)>=min(24,0.85*info["span_s"]) and info["tail_s"]<4 and info.get("buffer_needed_estimate_s",99)<4
+             return bool(info.get("video_decode_ok") and info.get("audio_decode_ok"))
            finally:c.close()
           ok=True
-          for target,pattern in [("59240","meridiano"),("74060","puebla")]:
+          for target in "1204 1209 1210 1228 1232 1242 1248 1309 1358 1363".split():
+           pattern=r"\S"
            emit(stage="start",channel=target)
            try:
             if not test(target,pattern):ok=False
@@ -180,5 +170,5 @@ jobs:
             emit(stage="end",reason=code)
             ok=False
             if code.startswith("qa_") or code=="expired":break
-           if target!="74060":time.sleep(95 if target=="59240" else 3)
+           if target!="1363":time.sleep(4)
           if not ok:raise SystemExit(1)
