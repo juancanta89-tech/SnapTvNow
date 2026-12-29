@@ -52,13 +52,13 @@ jobs:
            if int(used)>1: raise ValueError("qa_guard")
           def check_slot(stage):
            for i in range(5):
-            if time.time()>=1798592116:raise ValueError("expired")
+            if time.time()>=1798592258:raise ValueError("expired")
             try:return check_once(stage)
             except ValueError as e:
              if str(e)!="qa_guard" or i==4:raise
              time.sleep(30)
           def test(target,pattern):
-           if time.time()>=1798592116:raise ValueError("expired")
+           if time.time()>=1798592258:raise ValueError("expired")
            if not PASS: raise ValueError("qa_unconfigured")
            check_slot("account")
 
@@ -160,7 +160,7 @@ jobs:
              return bool(info.get("video_decode_ok") and info.get("audio_decode_ok"))
            finally:c.close()
           ok=True
-          for target in "1877 878 894 1209 1309".split():
+          for target in "878 894 878 1209 1248".split():
            pattern=r"\S"
            emit(stage="start",channel=target)
            try:
