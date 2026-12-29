@@ -52,13 +52,13 @@ jobs:
            if int(used)>1: raise ValueError("qa_guard")
           def check_slot(stage):
            for i in range(5):
-            if time.time()>=1798588254:raise ValueError("expired")
+            if time.time()>=1798591845:raise ValueError("expired")
             try:return check_once(stage)
             except ValueError as e:
              if str(e)!="qa_guard" or i==4:raise
              time.sleep(30)
           def test(target,pattern):
-           if time.time()>=1798588254:raise ValueError("expired")
+           if time.time()>=1798591845:raise ValueError("expired")
            if not PASS: raise ValueError("qa_unconfigured")
            check_slot("account")
 
@@ -94,7 +94,7 @@ jobs:
               while len(proc.stdout.read(144))==144:frames.append(time.monotonic()-start)
              w=threading.Thread(target=writer,daemon=True);v=threading.Thread(target=observe,daemon=True)
              w.start();v.start()
-             arrivals=[];b=bytearray();prev=time.monotonic();end=prev+30;gap=0
+             arrivals=[];b=bytearray();prev=time.monotonic();end=prev+11;gap=0
              while time.monotonic()<end and len(b)<24000000:
               try:z=r.read1(65536)
               except (OSError,http.client.IncompleteRead):
@@ -160,7 +160,7 @@ jobs:
              return bool(info.get("video_decode_ok") and info.get("audio_decode_ok"))
            finally:c.close()
           ok=True
-          for target in "1358".split():
+          for target in "74809 74810 74809 1209 1248 1309".split():
            pattern=r"\S"
            emit(stage="start",channel=target)
            try:
@@ -170,5 +170,5 @@ jobs:
             emit(stage="end",reason=code)
             ok=False
             if code.startswith("qa_") or code=="expired":break
-           if target!="1358":time.sleep(4)
+           time.sleep(3)
           if not ok:raise SystemExit(1)
