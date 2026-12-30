@@ -10,7 +10,7 @@ permissions: {}
 jobs:
   check:
     runs-on: ubuntu-24.04
-    timeout-minutes: 18
+    timeout-minutes: 7
     steps:
       - name: Prepare local media inspector
         run: |
@@ -49,32 +49,32 @@ jobs:
            used,limit=str(ui.get("active_cons")),str(ui.get("max_connections"))
            if limit!="3" or used not in ("0","1","2","3"): raise ValueError("qa_capacity_unknown")
            emit(stage=stage,active=int(used),limit=3)
-           if int(used)>1: raise ValueError("qa_guard")
+           if int(used)>0: raise ValueError("qa_guard")
           def check_slot(stage):
-           for i in range(5):
-            if time.time()>=1798592373:raise ValueError("expired")
+           for i in range(3):
+            if time.time()>=1798601975:raise ValueError("expired")
             try:return check_once(stage)
             except ValueError as e:
-             if str(e)!="qa_guard" or i==4:raise
+             if str(e)!="qa_guard" or i==2:raise
              time.sleep(30)
           def test(target,pattern):
-           if time.time()>=1798592373:raise ValueError("expired")
+           if time.time()>=1798601975:raise ValueError("expired")
            if not PASS: raise ValueError("qa_unconfigured")
            check_slot("account")
 
            rows=api("get_live_streams")
            if not isinstance(rows,list):raise ValueError("catalog_invalid")
            found=[x for x in rows if isinstance(x,dict) and str(x.get("stream_id",""))==target and re.search(pattern,str(x.get("name","")),re.I)]
-           emit(stage="catalog",matches=len(found))
+           emit(stage="catalog",matches=len(found),direct=bool(len(found)==1 and str(found[0].get("direct_source") or "").strip()),session_events=bool(len(found)==1 and any(found[0].get(k) for k in ["session_events","session_callback","playback_session","heartbeat_url"])))
            if len(found)!=1: raise ValueError("channel_absent_or_ambiguous")
            if str(found[0].get("is_adult") or 0)!="0" or found[0].get("stream_type","live")!="live":raise ValueError("skip_non_live")
            check_slot("preflight")
            x=found[-1];sid=str(x.get("stream_id",""))
            if not re.fullmatch(r"[0-9]{1,16}",sid):raise ValueError("channel_id")
            path="/live/"+USER+"/"+urllib.parse.quote(PASS,safe="")+"/"+sid+".ts"
-           start=time.monotonic();c,r=request(path,timeout=18)
+           start=time.monotonic();c,r=request(path,timeout=22)
            try:
-            info={"channel":target,"stage":"play","http":r.status,"headers_s":round(time.monotonic()-start,1)}
+            info={"channel":target,"redirect":r.status in (301,302,303,307,308),"location":bool(r.getheader("Location")),"stage":"play","http":r.status,"headers_s":round(time.monotonic()-start,1)}
             if r.status!=200 or r.getheader("X-SMN-Live-Fallback"):emit(**info,fallback=bool(r.getheader("X-SMN-Live-Fallback")));return False
             else:
              import threading,queue
@@ -94,8 +94,8 @@ jobs:
               while len(proc.stdout.read(144))==144:frames.append(time.monotonic()-start)
              w=threading.Thread(target=writer,daemon=True);v=threading.Thread(target=observe,daemon=True)
              w.start();v.start()
-             arrivals=[];b=bytearray();prev=time.monotonic();end=prev+11;gap=0
-             while time.monotonic()<end and len(b)<24000000:
+             arrivals=[];b=bytearray();prev=time.monotonic();end=prev+32;gap=0
+             while time.monotonic()<end and len(b)<36000000:
               try:z=r.read1(65536)
               except (OSError,http.client.IncompleteRead):
                info["interrupted"]=True
@@ -106,6 +106,13 @@ jobs:
               gap=max(gap,now-prev);prev=now
               b.extend(z);feed.put(z)
               arrivals.append((len(b),now-start))
+              if now-start>10 and "held" not in info:
+               snap=api().get("user_info",{})
+               count=str(snap.get("active_cons"))
+               info["held"]=int(count) if count in ("0","1","2","3") else None
+               if info["held"]!=1 or str(snap.get("max_connections"))!="3" or str(snap.get("auth"))!="1":
+                emit(stage="session_guard",ok=False)
+                break
              info["tail_s"]=round(time.monotonic()-prev,3)
              info["max_gap_s"]=round(max(gap,info["tail_s"]),3)
              info["span_s"]=round(prev-start-info.get("first_s",0),3)
@@ -160,8 +167,8 @@ jobs:
              return bool(info.get("video_decode_ok") and info.get("audio_decode_ok"))
            finally:c.close()
           ok=True
-          for target in "1204 1209 1210 1228 1232 1242 1248 1309 1358 1363".split():
-           pattern=r"\S"
+          for target in "1204 59240".split():
+           pattern=r"(?i)meridiano" if target=="59240" else r"\S"
            emit(stage="start",channel=target)
            try:
             if not test(target,pattern):ok=False
@@ -170,5 +177,10 @@ jobs:
             emit(stage="end",reason=code)
             ok=False
             if code.startswith("qa_") or code=="expired":break
-           time.sleep(3)
+           time.sleep(6)
+           try:check_slot("released")
+           except Exception:
+            emit(stage="release_unconfirmed")
+            ok=False
+            break
           if not ok:raise SystemExit(1)
