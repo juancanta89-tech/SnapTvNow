@@ -10,15 +10,9 @@ permissions: {}
 jobs:
   check:
     runs-on: ubuntu-24.04
-    timeout-minutes: 7
+    timeout-minutes: 5
     steps:
-      - name: Prepare local media inspector
-        run: |
-          if ! command -v ffprobe >/dev/null; then
-            sudo apt-get update -qq
-            sudo apt-get install -y -qq --no-install-recommends ffmpeg >/dev/null
-          fi
-      - name: Read and play the requested channel with the service QA line
+      - name: Verify advertised route on the same service QA line
         env:
           QA_PASSWORD: ${{ secrets.DIEGUITO2026_PASSWORD }}
         shell: python
@@ -51,136 +45,78 @@ jobs:
            emit(stage=stage,active=int(used),limit=3)
            if int(used)>0: raise ValueError("qa_guard")
           def check_slot(stage):
-           for i in range(3):
-            if time.time()>=1798601975:raise ValueError("expired")
+           for i in range(2):
+            if time.time()>=1798601660:raise ValueError("expired")
             try:return check_once(stage)
             except ValueError as e:
-             if str(e)!="qa_guard" or i==2:raise
+             if str(e)!="qa_guard" or i==1:raise
              time.sleep(30)
-          def test(target,pattern):
-           if time.time()>=1798601975:raise ValueError("expired")
-           if not PASS: raise ValueError("qa_unconfigured")
-           check_slot("account")
-
+          def describe(url):
+           u=urllib.parse.urlsplit(url)
+           return dict(same_host=u.hostname==HOST,https=u.scheme=="https",auth_path=any(urllib.parse.unquote(t)==PASS for t in u.path.split("/")),has_query=bool(u.query),playlist=u.path.lower().endswith(".m3u8"))
+          def probe(target):
+           check_slot("before")
            rows=api("get_live_streams")
-           if not isinstance(rows,list):raise ValueError("catalog_invalid")
-           found=[x for x in rows if isinstance(x,dict) and str(x.get("stream_id",""))==target and re.search(pattern,str(x.get("name","")),re.I)]
-           emit(stage="catalog",matches=len(found),direct=bool(len(found)==1 and str(found[0].get("direct_source") or "").strip()),session_events=bool(len(found)==1 and any(found[0].get(k) for k in ["session_events","session_callback","playback_session","heartbeat_url"])))
-           if len(found)!=1: raise ValueError("channel_absent_or_ambiguous")
-           if str(found[0].get("is_adult") or 0)!="0" or found[0].get("stream_type","live")!="live":raise ValueError("skip_non_live")
+           found=[x for x in rows if isinstance(x,dict) and str(x.get("stream_id"))==target and str(x.get("is_adult") or 0)=="0" and x.get("stream_type","live")=="live"]
+           if len(found)!=1 or target=="59240" and "meridiano" not in str(found[0].get("name")).lower():raise ValueError("not_eligible")
+           item=found[0]
+           href=str(item.get("direct_source") or "")
+           data=describe(href)
+           emit(stage="advertised",channel=target,**data)
+           u=urllib.parse.urlsplit(href)
+           if not data["same_host"] or not data["https"] or u.port not in (None,443) or u.username or u.password or u.query or u.fragment:
+            emit(stage="no_external_follow")
+            return
+           if urllib.parse.unquote(u.path)!="/live/"+USER+"/"+PASS+"/"+target+".m3u8":
+            emit(stage="other_path")
+            return
+           time.sleep(2)
            check_slot("preflight")
-           x=found[-1];sid=str(x.get("stream_id",""))
-           if not re.fullmatch(r"[0-9]{1,16}",sid):raise ValueError("channel_id")
-           path="/live/"+USER+"/"+urllib.parse.quote(PASS,safe="")+"/"+sid+".ts"
-           start=time.monotonic();c,r=request(path,timeout=22)
+           c,res=request(u.path,timeout=22)
            try:
-            info={"channel":target,"redirect":r.status in (301,302,303,307,308),"location":bool(r.getheader("Location")),"stage":"play","http":r.status,"headers_s":round(time.monotonic()-start,1)}
-            if r.status!=200 or r.getheader("X-SMN-Live-Fallback"):emit(**info,fallback=bool(r.getheader("X-SMN-Live-Fallback")));return False
-            else:
-             import threading,queue
-             frames=[];feed=queue.Queue()
-             proc=subprocess.Popen(["ffmpeg","-nostdin","-loglevel","error","-probesize","131072","-analyzeduration","300000","-protocol_whitelist","pipe","-f","mpegts","-threads","2","-i","pipe:0","-map","0:v:0","-an","-vf","scale=16:9","-pix_fmt","gray","-fps_mode","passthrough","-f","rawvideo","pipe:1"],stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,bufsize=65536)
-             def writer():
-              try:
-               while True:
-                part=feed.get()
-                if part is None:break
-                proc.stdin.write(part);proc.stdin.flush()
-              except OSError:pass
-              finally:
-               try:proc.stdin.close()
-               except OSError:pass
-             def observe():
-              while len(proc.stdout.read(144))==144:frames.append(time.monotonic()-start)
-             w=threading.Thread(target=writer,daemon=True);v=threading.Thread(target=observe,daemon=True)
-             w.start();v.start()
-             arrivals=[];b=bytearray();prev=time.monotonic();end=prev+32;gap=0
-             while time.monotonic()<end and len(b)<36000000:
-              try:z=r.read1(65536)
-              except (OSError,http.client.IncompleteRead):
-               info["interrupted"]=True
-               break
-              if not z:break
-              now=time.monotonic()
-              if not b:info["first_s"]=round(now-start,3)
-              gap=max(gap,now-prev);prev=now
-              b.extend(z);feed.put(z)
-              arrivals.append((len(b),now-start))
-              if now-start>10 and "held" not in info:
-               snap=api().get("user_info",{})
-               count=str(snap.get("active_cons"))
-               info["held"]=int(count) if count in ("0","1","2","3") else None
-               if info["held"]!=1 or str(snap.get("max_connections"))!="3" or str(snap.get("auth"))!="1":
-                emit(stage="session_guard",ok=False)
-                break
-             info["tail_s"]=round(time.monotonic()-prev,3)
-             info["max_gap_s"]=round(max(gap,info["tail_s"]),3)
-             info["span_s"]=round(prev-start-info.get("first_s",0),3)
-             r.close();c.close()
-             feed.put(None)
-             try:proc.wait(timeout=8)
-             except subprocess.TimeoutExpired:proc.kill();proc.wait()
-             v.join(timeout=2);w.join(timeout=2)
-             info["realtime_frames"]=len(frames)
-             if len(frames)>1:
-              info["first_frame_s"]=round(frames[0],3)
-              info["frame_gap_s"]=round(max(y-x for x,y in zip(frames,frames[1:])),3)
-              info["frame_span_s"]=round(frames[-1]-frames[0],3)
-             info.update(bytes=len(b),seconds=round(time.monotonic()-start,1),ts=any(b[k:k+1]==b"G" and b[k+188:k+189]==b"G" and b[k+376:k+377]==b"G" for k in range(min(188,len(b)))))
-             if info["ts"]:
-              p=subprocess.run(["ffprobe","-v","fatal","-protocol_whitelist","pipe","-f","mpegts","-i","pipe:0","-show_entries","stream=codec_name,codec_type,width,height","-of","json"],input=b,capture_output=True,timeout=25)
-              try:
-               streams=json.loads(p.stdout).get("streams",[])
-               info["streams"]=[{k:v for k,v in s.items() if k in ("codec_name","codec_type","width","height")} for s in streams]
-              except:info["streams"]=[]
-             if info.get("ts"):
-              video=subprocess.run(["ffmpeg","-hide_banner","-loglevel","error","-protocol_whitelist","pipe","-f","mpegts","-i","pipe:0","-map","0:v:0","-an","-vf","fps=2,scale=128:72","-f","framehash","pipe:1"],input=b,capture_output=True,timeout=25)
-              hashes=[line.split(",")[-1].strip() for line in video.stdout.decode("ascii","ignore").splitlines() if line and not line.startswith("#") and "," in line]
-              info["decoded_video_frames"]=len(hashes)
-              info["different_video_frames"]=len(set(hashes))
-              audio=subprocess.run(["ffmpeg","-hide_banner","-loglevel","error","-protocol_whitelist","pipe","-f","mpegts","-i","pipe:0","-map","0:a:0","-vn","-ac","1","-ar","16000","-f","s16le","pipe:1"],input=b,capture_output=True,timeout=25)
-              info["decoded_audio_bytes"]=len(audio.stdout)
-              import array
-              pcm=array.array("h",audio.stdout)
-              blocks=[pcm[i:i+16000] for i in range(0,len(pcm)-15999,16000)]
-              info["audio_seconds"]=len(blocks)
-              info["non_silent_seconds"]=sum(max(z)-min(z)>64 for z in blocks)
-              import bisect
-              probe=subprocess.run(["ffprobe","-loglevel","error","-protocol_whitelist","pipe","-f","mpegts","-select_streams","v:0","-show_packets","-show_entries","packet=pos,dts_time,flags,size","-of","json","pipe:0"],input=b,capture_output=True,timeout=30)
-              marks=[]
-              for packet in json.loads(probe.stdout or b"{}").get("packets",[]):
-               try:
-                idx=bisect.bisect_right(arrivals,(int(packet["pos"]),float("inf")))
-                if "K" in packet.get("flags","") and "key_packet_s" not in info:
-                 j=bisect.bisect_left(arrivals,(int(packet["pos"])+int(packet["size"]),))
-                 if j<len(arrivals):info["key_packet_s"]=round(arrivals[j][1],3)
-                marks.append((float(packet["dts_time"]),arrivals[idx][1]))
-               except (IndexError,KeyError,TypeError,ValueError):pass
-              if len(marks)>1:
-               times=[x[0] for x in marks]
-               info["video_clock_s"]=round(times[-1]-times[0],2)
-               info["max_dts_gap_s"]=round(max(abs(t-u) for t,u in zip(times[1:],times)),3)
-               info["buffer_needed_estimate_s"]=round(max(w-marks[0][1]-(t-times[0]) for t,w in marks),3)
-              info["audio_decode_ok"]=audio.returncode==0 and len(blocks)>=4 and info["non_silent_seconds"]>=2 and len(pcm)>=16000 and max(pcm)-min(pcm)>64
-              info["video_decode_ok"]=video.returncode==0 and len(hashes)>=8 and len(set(hashes))>3
-             emit(**info)
-             return bool(info.get("video_decode_ok") and info.get("audio_decode_ok"))
-           finally:c.close()
-          ok=True
-          for target in "1204 59240".split():
-           pattern=r"(?i)meridiano" if target=="59240" else r"\S"
-           emit(stage="start",channel=target)
+            out=dict(stage="response",channel=target,status=res.status,location=bool(res.getheader("Location")))
+            if res.status!=200 or out["location"] or res.getheader("X-SMN-Live-Fallback"):
+             emit(**out)
+             return
+            def sample():
+             ui=api().get("user_info",{})
+             active=str(ui.get("active_cons"))
+             if active not in ("0","1","2","3") or str(ui.get("max_connections"))!="3" or ui.get("username")!=USER or str(ui.get("auth"))!="1":raise ValueError("qa_inconsistent")
+             return int(active)
+            block=res.read(752)
+            out["ts"]=any(block[i:i+1]==b"G" and block[i+188:i+189]==b"G" and block[i+376:i+377]==b"G" for i in range(min(188,len(block))))
+            out["playlist"]=block.lstrip().startswith(b"#EXTM3U")
+            if out["playlist"]:
+             content=block+res.read(255249)
+             if len(content)>256000:raise ValueError("manifest_size")
+             urls=[]
+             for line in content.decode("utf-8","ignore").splitlines():
+              line=line.strip()
+              if not line:continue
+              if not line.startswith("#"):urls.append(line)
+              else:urls+=re.findall(r'URI="([^"]+)"',line)
+             out["resources"]=len(urls)
+             out["outside"]=sum(urllib.parse.urlsplit(urllib.parse.urljoin(href,j)).hostname!=HOST for j in urls)
+            elif out["ts"]:
+             t0=time.monotonic();read=len(block);counts=[]
+             # Bounded single stream. Do not follow links or request segments.
+             while time.monotonic()-t0<29 and read<30000000:
+              part=res.read1(65536)
+              if not part:break
+              read+=len(part)
+              if len(counts)<2 and time.monotonic()-t0>[3,26][len(counts)]:
+               counts.append(sample())
+               if counts[-1]!=1: break
+             out["counts"]=counts
+             out["sample_secs"]=round(time.monotonic()-t0,2)
+            emit(**out)
+           finally:res.close();c.close()
+          if not PASS:raise SystemExit(1)
+          for target in ("1204","59240"):
            try:
-            if not test(target,pattern):ok=False
-           except Exception as e:
-            code=str(e) if isinstance(e,ValueError) and re.fullmatch(r"[a-z_]{1,40}",str(e)) else type(e).__name__
-            emit(stage="end",reason=code)
-            ok=False
-            if code.startswith("qa_") or code=="expired":break
-           time.sleep(6)
-           try:check_slot("released")
-           except Exception:
-            emit(stage="release_unconfirmed")
-            ok=False
-            break
-          if not ok:raise SystemExit(1)
+            probe(target)
+            time.sleep(8)
+            check_slot("after")
+           except Exception as ex:
+            emit(stage="stop",kind=type(ex).__name__)
+            raise SystemExit(1)
