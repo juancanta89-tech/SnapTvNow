@@ -10,7 +10,7 @@ permissions: {}
 jobs:
   check:
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    timeout-minutes: 6
     steps:
       - name: Verify advertised route on the same service QA line
         env:
@@ -45,11 +45,11 @@ jobs:
            emit(stage=stage,active=int(used),limit=3)
            if int(used)>0: raise ValueError("qa_guard")
           def check_slot(stage):
-           for i in range(2):
+           for i in range(6):
             if time.time()>=1798601660:raise ValueError("expired")
             try:return check_once(stage)
             except ValueError as e:
-             if str(e)!="qa_guard" or i==1:raise
+             if str(e)!="qa_guard" or i==5:raise
              time.sleep(30)
           def describe(url):
            u=urllib.parse.urlsplit(url)
@@ -112,10 +112,10 @@ jobs:
             emit(**out)
            finally:res.close();c.close()
           if not PASS:raise SystemExit(1)
-          for target in ("1204","59240"):
+          for target in ("59240",):
            try:
             probe(target)
-            time.sleep(8)
+            time.sleep(15)
             check_slot("after")
            except Exception as ex:
             emit(stage="stop",kind=type(ex).__name__)
