@@ -1,7 +1,7 @@
-name: Single-use account access check
+name: Bounded live channel audio and video check
 on:
   push:
-    branches: [diagnostics/qa-access-20270101]
+    branches: [diagnostics/live-av-20261229]
     paths: [.github/workflows/dns607-av.yml]
 concurrency:
   group: meridiano-qa-single-stream
@@ -10,40 +10,113 @@ permissions: {}
 jobs:
   check:
     runs-on: ubuntu-24.04
-    timeout-minutes: 2
+    timeout-minutes: 6
     steps:
-      - name: Verify the service QA line using the approved acceptance case
+      - name: Verify advertised route on the same service QA line
         env:
           QA_PASSWORD: ${{ secrets.DIEGUITO2026_PASSWORD }}
         shell: python
         run: |
-          import http.client,json,os,time,urllib.parse
+          import http.client,json,os,re,time,subprocess,urllib.parse
           HOST="api.snaptvnow.com"
           USER="dieguito2026"
           PASS=os.environ.get("QA_PASSWORD","")
-          # Reuse the configured acceptance case label. No channel or player requests.
-          CASE="52669336611"
-          if not PASS or time.time() >= 1798852981 or os.getenv("GITHUB_RUN_ATTEMPT")!="1":
-              raise SystemExit("Check unavailable")
-          def check(agent):
-              connection=http.client.HTTPSConnection(HOST,timeout=15)
-              try:
-                  fields=urllib.parse.urlencode(dict(username=USER,password=PASS,action=""))
-                  connection.request("POST","/player_api.php",body=fields,headers={"Content-Type":"application/x-www-form-urlencoded","User-Agent":agent,"Accept-Encoding":"identity"})
-                  response=connection.getresponse()
-                  status=response.status
-                  valid=False
-                  if status==403:
-                      reply=json.loads(response.read(2048))
-                      valid=reply.get("error")=="country_access_denied" and str(reply.get("user_info",{}).get("auth"))=="0"
-                  print(json.dumps(dict(status=status,expected=valid)),flush=True)
-                  return valid
-              except Exception:
-                  return False
-              finally:
-                  connection.close()
-          first=check("SNAPTVNOW-Operations-Channel-Check/1.1 "+CASE+"-1")
-          if not first:
-              raise SystemExit("Acceptance check not confirmed")
-          if not check("SNAPTVNOW-Operations-Access-Check/1.0"):
-              raise SystemExit("Repeat check not confirmed")
+          UA="SNAPTVNOW-Operations-Channel-Check/1.1 "+os.getenv("GITHUB_RUN_ID","local")+"-"+os.getenv("GITHUB_RUN_ATTEMPT","0")
+          def emit(**x): print(json.dumps(x),flush=True)
+          def request(path,fields=None,timeout=25):
+           c=http.client.HTTPSConnection(HOST,timeout=timeout)
+           try:
+            c.request("POST" if fields is not None else "GET",path,body=urllib.parse.urlencode(fields) if fields is not None else None,headers={"Content-Type":"application/x-www-form-urlencoded","User-Agent":UA,"Accept-Encoding":"identity"})
+            return c,c.getresponse()
+           except: c.close();raise
+          def api(action=""):
+           c,r=request("/player_api.php",{"username":USER,"password":PASS,"action":action})
+           try:
+            if r.status!=200: emit(stage="catalog",http=r.status);raise ValueError("api_failed")
+            b=r.read(32000001)
+            if len(b)>32000000: raise ValueError("catalog_size")
+            return json.loads(b)
+           finally:c.close()
+          def check_once(stage):
+           ui=api().get("user_info",{})
+           if str(ui.get("auth"))!="1" or ui.get("status")!="Active" or ui.get("username")!=USER:raise ValueError("qa_unavailable")
+           used,limit=str(ui.get("active_cons")),str(ui.get("max_connections"))
+           if limit!="3" or used not in ("0","1","2","3"): raise ValueError("qa_capacity_unknown")
+           emit(stage=stage,active=int(used),limit=3)
+           if int(used)>0: raise ValueError("qa_guard")
+          def check_slot(stage):
+           for i in range(6):
+            if time.time()>=1798601660:raise ValueError("expired")
+            try:return check_once(stage)
+            except ValueError as e:
+             if str(e)!="qa_guard" or i==5:raise
+             time.sleep(30)
+          def describe(url):
+           u=urllib.parse.urlsplit(url)
+           return dict(same_host=u.hostname==HOST,https=u.scheme=="https",auth_path=any(urllib.parse.unquote(t)==PASS for t in u.path.split("/")),has_query=bool(u.query),playlist=u.path.lower().endswith(".m3u8"))
+          def probe(target):
+           check_slot("before")
+           rows=api("get_live_streams")
+           found=[x for x in rows if isinstance(x,dict) and str(x.get("stream_id"))==target and str(x.get("is_adult") or 0)=="0" and x.get("stream_type","live")=="live"]
+           if len(found)!=1 or target=="59240" and "meridiano" not in str(found[0].get("name")).lower():raise ValueError("not_eligible")
+           item=found[0]
+           href=str(item.get("direct_source") or "")
+           data=describe(href)
+           emit(stage="advertised",channel=target,**data)
+           u=urllib.parse.urlsplit(href)
+           if not data["same_host"] or not data["https"] or u.port not in (None,443) or u.username or u.password or u.query or u.fragment:
+            emit(stage="no_external_follow")
+            return
+           if urllib.parse.unquote(u.path)!="/live/"+USER+"/"+PASS+"/"+target+".m3u8":
+            emit(stage="other_path")
+            return
+           time.sleep(2)
+           check_slot("preflight")
+           c,res=request(u.path,timeout=22)
+           try:
+            out=dict(stage="response",channel=target,status=res.status,location=bool(res.getheader("Location")))
+            if res.status!=200 or out["location"] or res.getheader("X-SMN-Live-Fallback"):
+             emit(**out)
+             return
+            def sample():
+             ui=api().get("user_info",{})
+             active=str(ui.get("active_cons"))
+             if active not in ("0","1","2","3") or str(ui.get("max_connections"))!="3" or ui.get("username")!=USER or str(ui.get("auth"))!="1":raise ValueError("qa_inconsistent")
+             return int(active)
+            block=res.read(752)
+            out["ts"]=any(block[i:i+1]==b"G" and block[i+188:i+189]==b"G" and block[i+376:i+377]==b"G" for i in range(min(188,len(block))))
+            out["playlist"]=block.lstrip().startswith(b"#EXTM3U")
+            if out["playlist"]:
+             content=block+res.read(255249)
+             if len(content)>256000:raise ValueError("manifest_size")
+             urls=[]
+             for line in content.decode("utf-8","ignore").splitlines():
+              line=line.strip()
+              if not line:continue
+              if not line.startswith("#"):urls.append(line)
+              else:urls+=re.findall(r'URI="([^"]+)"',line)
+             out["resources"]=len(urls)
+             out["outside"]=sum(urllib.parse.urlsplit(urllib.parse.urljoin(href,j)).hostname!=HOST for j in urls)
+            elif out["ts"]:
+             t0=time.monotonic();read=len(block);counts=[]
+             # Bounded single stream. Do not follow links or request segments.
+             while time.monotonic()-t0<29 and read<30000000:
+              part=res.read1(65536)
+              if not part:break
+              read+=len(part)
+              if len(counts)<2 and time.monotonic()-t0>[3,26][len(counts)]:
+               counts.append(sample())
+               if counts[-1]!=1: break
+             out["counts"]=counts
+             out["sample_secs"]=round(time.monotonic()-t0,2)
+            emit(**out)
+           finally:res.close();c.close()
+          if not PASS:raise SystemExit(1)
+          for target in ("59240",):
+           try:
+            probe(target)
+            time.sleep(15)
+            check_slot("after")
+           except Exception as ex:
+            emit(stage="stop",kind=type(ex).__name__)
+            raise SystemExit(1)
